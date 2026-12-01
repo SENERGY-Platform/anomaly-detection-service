@@ -17,6 +17,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
@@ -36,5 +37,5 @@ func (this *HandlerInfo) marshal(rawValue map[string]interface{}, service device
 	if len(paths) == 0 {
 		return value, errors.New("no output path found for criteria")
 	}
-	return this.marshaller.Unmarshal(protocol, service, this.handler.Characteristic, paths[0], nil, rawValue)
+	return this.marshaller.Unmarshal(context.Background(), protocol, service, this.handler.Characteristic, paths[0], nil, rawValue)
 }

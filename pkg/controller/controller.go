@@ -58,7 +58,7 @@ type Controller struct {
 }
 
 func StartController(ctx context.Context, wg *sync.WaitGroup, config configuration.Config, register *handler.Register) (controller *Controller, err error) {
-	selectionClient := client.NewClient(config.DeviceSelectionUrl)
+	selectionClient := client.NewClient(config.DeviceSelectionUrl, client.Options{})
 	repoClient := devicerepo.NewClient(config.DeviceRepositoryUrl, nil)
 
 	valkeyClient, err := valkey.NewClient(valkey.ClientOption{InitAddress: []string{config.ValKeyUrl}})
@@ -80,7 +80,7 @@ func StartController(ctx context.Context, wg *sync.WaitGroup, config configurati
 		return controller, err
 	}
 
-	m := marshaller.New(marshallerconfig.Config{}, conv, conceptrepo)
+	m := marshaller.New(marshallerconfig.Config{}, converterAdapter{conv}, conceptrepo)
 
 	anomalyStore, err := anomalystore.New(config)
 	if err != nil {
@@ -198,7 +198,7 @@ func (this *Controller) LoadRegister(register *handler.Register) (serviceIds []s
 	}
 
 	for _, h := range register.List() {
-		selectables, _, err := this.selectionClient.GetSelectables(InternalAdminToken, []models.DeviceGroupFilterCriteria{
+		selectables, _, err := this.selectionClient.GetSelectables(context.Background(), InternalAdminToken, []models.DeviceGroupFilterCriteria{
 			{
 				Interaction: models.EVENT,
 				FunctionId:  h.Function,
@@ -299,4 +299,17 @@ func (this *Controller) hasAnomalyDetectorAttribute(device *deviceselectionmodel
 		}
 	}
 	return false
+}
+
+// converterAdapter gives the local converter the context-taking signature marshaller v0.4 expects.
+type converterAdapter struct {
+	converter *converter.Converter
+}
+
+func (this converterAdapter) Cast(_ context.Context, in interface{}, from marshaller.CharacteristicId, to marshaller.CharacteristicId) (interface{}, error) {
+	return this.converter.Cast(in, from, to)
+}
+
+func (this converterAdapter) CastWithExtension(_ context.Context, in interface{}, from marshaller.CharacteristicId, to marshaller.CharacteristicId, extensions []models.ConverterExtension) (interface{}, error) {
+	return this.converter.CastWithExtension(in, from, to, extensions)
 }
