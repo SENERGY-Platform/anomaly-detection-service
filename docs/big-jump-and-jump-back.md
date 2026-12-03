@@ -1,8 +1,8 @@
-# How big_jump and jump_back decide
+# How big_jump, jump_back and zero_reading decide
 
 ## Scope
 
-Holds for the handlers `big_jump_*` and `jump_back_*` in `pkg/handler`, which watch meter
+Holds for the handlers `big_jump_*`, `jump_back_*` and `zero_reading_*` in `pkg/handler`, which watch meter
 totals: energy in kWh, water and gas volume in liters. Both assume a meter that only counts up
 and reports its total rounded to a fixed step.
 
@@ -161,6 +161,61 @@ Rejected: sorting the readings by receive time. Two readings that were processed
 order had arrived 44 ms apart, and where the order flips is not known, so it is unclear whether
 the receive time would even show the right order.
 
+## zero_reading
+
+A meter that reports zero all the time still sends messages, so neither big_jump nor jump_back
+sees it. The handler reports if the buffer holds at least two readings and all of them are
+exactly zero. The description contains no numbers, so the notifier's deduplication keeps working
+while the condition lasts.
+
+A cumulative meter that has ever counted carries a value above zero. A constant zero therefore
+means the reading path never delivered a count, which is a defect whether or not anything is
+being consumed at the moment.
+
+- **At least two readings.** A single reading is trivially zero. Reporting it would flag every
+  newly commissioned meter on its first message.
+- **A missing reading** (`null`) is not treated as zero, because the cast turns it into 0.
+
+### Why there is no detector for a frozen counter
+
+The obvious companion would report a counter whose value does not change. It is not built, and
+that is deliberate.
+
+On a cumulative counter a defect and an idle period produce the same signal: the value stays
+put. Which of the two it is depends on context the handler does not have. A heat meter counts
+nothing from spring to autumn, a gas meter counts nothing at night in a building that heats
+with gas, a water meter counts nothing between shifts. Those are not edge cases, they are the
+normal state for months at a time.
+
+No buffer size fixes this. The buffer is the observation period, and the legitimate pause can be
+longer than any buffer worth keeping in Valkey: a hundred readings cover half an hour at a
+20 second interval and eight hours at 300 seconds, while a heat meter in summer stands still for
+a quarter of the year. A larger buffer only postpones the false finding.
+
+Telling the two apart needs a comparison this framework cannot express, because a handler sees
+one device and one service: a meter that is flat while its siblings at the same site are
+counting is suspect, a site where every meter of that medium is flat is simply out of season.
+
+So the finding belongs to a consumer that has all the meters of a site in front of it. Note what
+such a consumer does with it: it reports the flat meter either way and writes next to it what the
+siblings did, so a person decides whether the standstill is a defect or the season. A handler has
+nowhere to put that sentence — it can only raise the finding or swallow it, and both are wrong
+here. A later detector that knows the site and can carry a qualifier could take the case back.
+
+### Buffer size
+
+`zeroReadingBufferSize` is 100, against 2 for big_jump and 3 for jump_back. It is not a waiting
+period here, since a meter that reads zero reads zero no matter how long one watches. The length
+only makes sure a single dropped or garbled value cannot raise the finding on its own. The cost
+is a few kB in Valkey per device and service, and the first report comes after 100 messages.
+
+### Known limits
+
+- A meter installed outside the season of its medium reads zero legitimately until it first
+  counts. A heat meter commissioned in June is reported until the heating starts. This is rare
+  enough, and a check that the meter is wired correctly is worth making anyway.
+
 ## After a rollout
 
 big_jump learns from scratch: for about one to two days per meter it reports nothing.
+zero_reading reports nothing until 100 messages per meter are buffered.
