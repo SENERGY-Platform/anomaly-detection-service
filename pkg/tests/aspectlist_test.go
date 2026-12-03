@@ -274,10 +274,10 @@ func TestIntegrationAspectList(t *testing.T) {
 	unsatisfiable := &TestHandler{}
 
 	reg := handler.NewRegister()
-	reg.RegisterWithAspects("both", functionId, []string{aspectAId, aspectBId}, characteristicId1, 2, bothAspects)
-	reg.Register("deprecated", functionId, aspectAId, characteristicId1, 2, deprecatedAspect)
-	reg.RegisterWithAspects("single-element-list", functionId, []string{aspectAId}, characteristicId1, 2, singleElementList)
-	reg.RegisterWithAspects("unsatisfiable", functionId, []string{aspectAId, aspectCId}, characteristicId1, 2, unsatisfiable)
+	reg.RegisterWithAspects("both", "Both aspects", functionId, []string{aspectAId, aspectBId}, characteristicId1, 2, bothAspects)
+	reg.Register("deprecated", "Deprecated aspect", functionId, aspectAId, characteristicId1, 2, deprecatedAspect)
+	reg.RegisterWithAspects("single-element-list", "Single element list", functionId, []string{aspectAId}, characteristicId1, 2, singleElementList)
+	reg.RegisterWithAspects("unsatisfiable", "Unsatisfiable", functionId, []string{aspectAId, aspectCId}, characteristicId1, 2, unsatisfiable)
 
 	ctrl, err := controller.StartController(ctx, wg, config, reg)
 	if err != nil {
@@ -375,28 +375,28 @@ func TestIntegrationAspectList(t *testing.T) {
 			{
 				name: "both aspects select only the service carrying both",
 				register: func(reg *handler.Register) {
-					reg.RegisterWithAspects("h", functionId, []string{aspectAId, aspectBId}, characteristicId1, 2, &TestHandler{})
+					reg.RegisterWithAspects("h", "Test handler", functionId, []string{aspectAId, aspectBId}, characteristicId1, 2, &TestHandler{})
 				},
 				expected: []string{serviceId},
 			},
 			{
 				name: "one aspect selects every service carrying it",
 				register: func(reg *handler.Register) {
-					reg.RegisterWithAspects("h", functionId, []string{aspectAId}, characteristicId1, 2, &TestHandler{})
+					reg.RegisterWithAspects("h", "Test handler", functionId, []string{aspectAId}, characteristicId1, 2, &TestHandler{})
 				},
 				expected: []string{serviceId, serviceId2},
 			},
 			{
 				name: "the deprecated single aspect selects the same",
 				register: func(reg *handler.Register) {
-					reg.Register("h", functionId, aspectAId, characteristicId1, 2, &TestHandler{})
+					reg.Register("h", "Test handler", functionId, aspectAId, characteristicId1, 2, &TestHandler{})
 				},
 				expected: []string{serviceId, serviceId2},
 			},
 			{
 				name: "an aspect no service carries together with the other selects nothing",
 				register: func(reg *handler.Register) {
-					reg.RegisterWithAspects("h", functionId, []string{aspectAId, aspectCId}, characteristicId1, 2, &TestHandler{})
+					reg.RegisterWithAspects("h", "Test handler", functionId, []string{aspectAId, aspectCId}, characteristicId1, 2, &TestHandler{})
 				},
 				expected: nil,
 			},

@@ -357,8 +357,8 @@ func TestIntegration(t *testing.T) {
 	}
 
 	reg := handler.NewRegister()
-	reg.Register("test", functionId, aspectId, characteristicId1, 5, testHandler)
-	reg.Register("ignoredTestHandler", functionIgnoredId, aspectId, characteristicId1, 5, ignoredTestHandler)
+	reg.Register("test", "Test handler", functionId, aspectId, characteristicId1, 5, testHandler)
+	reg.Register("ignoredTestHandler", "Ignored test handler", functionIgnoredId, aspectId, characteristicId1, 5, ignoredTestHandler)
 
 	_, err = controller.StartController(ctx, wg, config, reg)
 	if err != nil {
