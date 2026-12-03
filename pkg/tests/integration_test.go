@@ -516,11 +516,11 @@ func TestIntegration(t *testing.T) {
 		defer notificationsMux.Unlock()
 		expected := map[string][]string{
 			"/notifications?ignore_duplicates_within_seconds=86400": {
-				`{"userId":"owner","title":"Anomaly Detected","message":"test anomaly detected for device device1 (urn:infai:ses:device:d1) in service urn:infai:ses:service:s1\ndesc: contains 100\n","topic":"analytics"}` + "\n",
-				`{"userId":"owner","title":"Anomaly Detected","message":"test anomaly detected for device device1 (urn:infai:ses:device:d1) in service urn:infai:ses:service:s1\ndesc: contains 100\n","topic":"analytics"}` + "\n",
-				`{"userId":"owner","title":"Anomaly Detected","message":"test anomaly detected for device device1 (urn:infai:ses:device:d1) in service urn:infai:ses:service:s1\ndesc: contains 100\n","topic":"analytics"}` + "\n",
-				`{"userId":"owner","title":"Anomaly Detected","message":"test anomaly detected for device device1 (urn:infai:ses:device:d1) in service urn:infai:ses:service:s1\ndesc: contains 100\n","topic":"analytics"}` + "\n",
-				`{"userId":"owner","title":"Anomaly Detected","message":"test anomaly detected for device device1 (urn:infai:ses:device:d1) in service urn:infai:ses:service:s1\ndesc: contains 100\n","topic":"analytics"}` + "\n",
+				`{"userId":"owner","title":"Test handler","message":"device1 (urn:infai:ses:device:d1)\ncontains 100","topic":"analytics"}` + "\n",
+				`{"userId":"owner","title":"Test handler","message":"device1 (urn:infai:ses:device:d1)\ncontains 100","topic":"analytics"}` + "\n",
+				`{"userId":"owner","title":"Test handler","message":"device1 (urn:infai:ses:device:d1)\ncontains 100","topic":"analytics"}` + "\n",
+				`{"userId":"owner","title":"Test handler","message":"device1 (urn:infai:ses:device:d1)\ncontains 100","topic":"analytics"}` + "\n",
+				`{"userId":"owner","title":"Test handler","message":"device1 (urn:infai:ses:device:d1)\ncontains 100","topic":"analytics"}` + "\n",
 			},
 		}
 		if !reflect.DeepEqual(notifications, expected) {
