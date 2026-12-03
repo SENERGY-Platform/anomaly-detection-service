@@ -91,8 +91,8 @@ func TestRegisterIsAliasForSingleElementList(t *testing.T) {
 	characteristicId := "urn:infai:ses:characteristic:c"
 
 	reg := NewRegister()
-	reg.Register("deprecated", functionId, aspectId, characteristicId, 5, noopHandler{})
-	reg.RegisterWithAspects("list", functionId, []string{aspectId}, characteristicId, 5, noopHandler{})
+	reg.Register("deprecated", "Display", functionId, aspectId, characteristicId, 5, noopHandler{})
+	reg.RegisterWithAspects("list", "Display", functionId, []string{aspectId}, characteristicId, 5, noopHandler{})
 
 	entries := map[string]Entry{}
 	for _, entry := range reg.List() {
@@ -125,7 +125,7 @@ func TestRegisterWithAspectsStoresTheList(t *testing.T) {
 	aspectIds := []string{"urn:infai:ses:aspect:a", "urn:infai:ses:aspect:b"}
 
 	reg := NewRegister()
-	reg.RegisterWithAspects("test", "urn:infai:ses:measuring-function:f", aspectIds, "urn:infai:ses:characteristic:c", 2, noopHandler{})
+	reg.RegisterWithAspects("test", "Display", "urn:infai:ses:measuring-function:f", aspectIds, "urn:infai:ses:characteristic:c", 2, noopHandler{})
 
 	list := reg.List()
 	if len(list) != 1 {
@@ -141,7 +141,7 @@ func TestRegisterWithAspectsStoresTheList(t *testing.T) {
 // the new one: a handler that never gets values is not stored.
 func TestRegisterWithAspectsIgnoresEmptyBuffer(t *testing.T) {
 	reg := NewRegister()
-	reg.RegisterWithAspects("test", "urn:infai:ses:measuring-function:f", []string{"urn:infai:ses:aspect:a"}, "urn:infai:ses:characteristic:c", 0, noopHandler{})
+	reg.RegisterWithAspects("test", "Display", "urn:infai:ses:measuring-function:f", []string{"urn:infai:ses:aspect:a"}, "urn:infai:ses:characteristic:c", 0, noopHandler{})
 	if len(reg.List()) != 0 {
 		t.Errorf("expected no entry, got %#v", reg.List())
 	}
@@ -164,7 +164,7 @@ func TestRegisterAspectMatchMode(t *testing.T) {
 		{
 			name: "deprecated single aspect is not a choice",
 			register: func(reg *Register) {
-				reg.Register("test", functionId, aspectIds[0], characteristicId, 2, noopHandler{})
+				reg.Register("test", "Display", functionId, aspectIds[0], characteristicId, 2, noopHandler{})
 			},
 			expectedAspects: []string{aspectIds[0]},
 			expectedAny:     false,
@@ -172,7 +172,7 @@ func TestRegisterAspectMatchMode(t *testing.T) {
 		{
 			name: "aspect list is not a choice",
 			register: func(reg *Register) {
-				reg.RegisterWithAspects("test", functionId, aspectIds, characteristicId, 2, noopHandler{})
+				reg.RegisterWithAspects("test", "Display", functionId, aspectIds, characteristicId, 2, noopHandler{})
 			},
 			expectedAspects: aspectIds,
 			expectedAny:     false,
@@ -180,7 +180,7 @@ func TestRegisterAspectMatchMode(t *testing.T) {
 		{
 			name: "any aspect list is a choice",
 			register: func(reg *Register) {
-				reg.RegisterWithAnyAspect("test", functionId, aspectIds, characteristicId, 2, noopHandler{})
+				reg.RegisterWithAnyAspect("test", "Display", functionId, aspectIds, characteristicId, 2, noopHandler{})
 			},
 			expectedAspects: aspectIds,
 			expectedAny:     true,
@@ -218,8 +218,66 @@ func TestRegisterAspectMatchMode(t *testing.T) {
 // on the new one: a handler that never gets values is not stored.
 func TestRegisterWithAnyAspectIgnoresEmptyBuffer(t *testing.T) {
 	reg := NewRegister()
-	reg.RegisterWithAnyAspect("test", "urn:infai:ses:measuring-function:f", []string{"urn:infai:ses:aspect:a"}, "urn:infai:ses:characteristic:c", 0, noopHandler{})
+	reg.RegisterWithAnyAspect("test", "Display", "urn:infai:ses:measuring-function:f", []string{"urn:infai:ses:aspect:a"}, "urn:infai:ses:characteristic:c", 0, noopHandler{})
 	if len(reg.List()) != 0 {
 		t.Errorf("expected no entry, got %#v", reg.List())
+	}
+}
+
+// TestRegisterStoresDisplayName pins that every registration method keeps the display name
+// apart from the name, which keys stored data.
+func TestRegisterStoresDisplayName(t *testing.T) {
+	functionId := "urn:infai:ses:measuring-function:f"
+	characteristicId := "urn:infai:ses:characteristic:c"
+	aspectIds := []string{"urn:infai:ses:aspect:a"}
+
+	tests := []struct {
+		name     string
+		register func(reg *Register)
+	}{
+		{"Register", func(reg *Register) {
+			reg.Register("key", "Readable", functionId, aspectIds[0], characteristicId, 2, noopHandler{})
+		}},
+		{"RegisterWithAspects", func(reg *Register) {
+			reg.RegisterWithAspects("key", "Readable", functionId, aspectIds, characteristicId, 2, noopHandler{})
+		}},
+		{"RegisterWithAnyAspect", func(reg *Register) {
+			reg.RegisterWithAnyAspect("key", "Readable", functionId, aspectIds, characteristicId, 2, noopHandler{})
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			reg := NewRegister()
+			test.register(reg)
+			list := reg.List()
+			if len(list) != 1 {
+				t.Errorf("expected 1 entry, got %v", len(list))
+				return
+			}
+			if list[0].Name != "key" {
+				t.Errorf("unexpected name: %v", list[0].Name)
+			}
+			if list[0].DisplayName != "Readable" {
+				t.Errorf("unexpected display name: %v", list[0].DisplayName)
+			}
+		})
+	}
+}
+
+func TestEntryGetDisplayName(t *testing.T) {
+	tests := []struct {
+		name     string
+		entry    Entry
+		expected string
+	}{
+		{"display name set", Entry{Name: "key", DisplayName: "Readable"}, "Readable"},
+		{"empty display name falls back to the name", Entry{Name: "key"}, "key"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if actual := test.entry.GetDisplayName(); actual != test.expected {
+				t.Errorf("unexpected display name\ne=%q\na=%q\n", test.expected, actual)
+			}
+		})
 	}
 }

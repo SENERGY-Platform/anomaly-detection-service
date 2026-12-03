@@ -79,7 +79,7 @@ func (this *HandlerInfo) do(deviceId string, service models.Service, rawValue ma
 		return errors.Join(fmt.Errorf("unable to handle"), err, model.ErrWillBeIgnored)
 	}
 	if anomaly {
-		err = this.reactToAnomaly(this.handler.Name, deviceId, service.Id, desc, timestamp.Unix())
+		err = this.reactToAnomaly(this.handler.Name, this.handler.GetDisplayName(), deviceId, service.Id, desc, timestamp.Unix())
 		if err != nil {
 			return errors.Join(fmt.Errorf("unable to react to anomaly"), err, model.ErrWillBeIgnored)
 		}

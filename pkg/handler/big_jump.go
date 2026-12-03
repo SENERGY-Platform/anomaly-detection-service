@@ -27,16 +27,16 @@ func init() {
 	/* Get Energy, kWh. Electricity and heat meters carry Consumption on the counter variable,
 	   not Total, so one aspect alone selects none of them. The name is the key of the stored
 	   buffers and anomalies and must not change. */
-	Registry.RegisterWithAnyAspect("big_jump_anom_electricity_consumption_total_kwh", "urn:infai:ses:measuring-function:474471c3-e401-4b54-8963-53739a3b1de4", []string{
+	Registry.RegisterWithAnyAspect("big_jump_anom_electricity_consumption_total_kwh", "Meter reading jumped unusually far", "urn:infai:ses:measuring-function:474471c3-e401-4b54-8963-53739a3b1de4", []string{
 		"urn:infai:ses:aspect:fdc999eb-d366-44e8-9d24-bfd48d5fece1", // Total
 		"urn:infai:ses:aspect:74a7b913-73ac-42b7-9b35-573f2c1e97cf", // Consumption
 	}, "urn:infai:ses:characteristic:3febed55-ba9b-43dc-8709-9c73bae3716e", 2, BigJumpHandler{})
 
 	/* Get Volume, Water, Liter */
-	Registry.Register("big_jump_anom_volume_water_liter", "urn:infai:ses:measuring-function:f5344662-63d2-40b7-9b9e-0b28a2d34252", "urn:infai:ses:aspect:b8b3b549-3b01-4604-a727-20aa528c21c9", "urn:infai:ses:characteristic:aeb260f8-5fe5-4989-9e66-3c0a4ff273c4", 2, BigJumpHandler{})
+	Registry.Register("big_jump_anom_volume_water_liter", "Meter reading jumped unusually far", "urn:infai:ses:measuring-function:f5344662-63d2-40b7-9b9e-0b28a2d34252", "urn:infai:ses:aspect:b8b3b549-3b01-4604-a727-20aa528c21c9", "urn:infai:ses:characteristic:aeb260f8-5fe5-4989-9e66-3c0a4ff273c4", 2, BigJumpHandler{})
 
 	/* Get Volume, Gas, Liter */
-	Registry.Register("big_jump_anom_consumption_gas_liter", "urn:infai:ses:measuring-function:f5344662-63d2-40b7-9b9e-0b28a2d34252", "urn:infai:ses:aspect:7ea324c1-48e4-419a-a499-325d79dac09f", "urn:infai:ses:characteristic:aeb260f8-5fe5-4989-9e66-3c0a4ff273c4", 2, BigJumpHandler{})
+	Registry.Register("big_jump_anom_consumption_gas_liter", "Meter reading jumped unusually far", "urn:infai:ses:measuring-function:f5344662-63d2-40b7-9b9e-0b28a2d34252", "urn:infai:ses:aspect:7ea324c1-48e4-419a-a499-325d79dac09f", "urn:infai:ses:characteristic:aeb260f8-5fe5-4989-9e66-3c0a4ff273c4", 2, BigJumpHandler{})
 }
 
 // BigJumpHandler reports a meter reading that rose by more than the meter can plausibly count

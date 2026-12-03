@@ -23,8 +23,11 @@ import (
 var Registry = NewRegister()
 
 type Entry struct {
-	Name     string
-	Function string
+	Name string
+	// DisplayName is what a person is told the detector found. Name keys stored buffers and
+	// anomalies and cannot change, so notifications use this instead.
+	DisplayName string
+	Function    string
 	// Aspect is deprecated: use Aspects. It is kept as an alias for an Aspects list with
 	// one element, so a registration that names a single aspect keeps its old meaning.
 	Aspect  string
@@ -42,6 +45,15 @@ type Entry struct {
 // given, so an entry from the deprecated Register carries the single field only.
 func (this Entry) GetAspects() []string {
 	return model.AspectIdsAlias(this.Aspect, this.Aspects)
+}
+
+// GetDisplayName returns the DisplayName, or the Name for a registration that left it empty,
+// so a notification always has a title.
+func (this Entry) GetDisplayName() string {
+	if this.DisplayName == "" {
+		return this.Name
+	}
+	return this.DisplayName
 }
 
 func (this *Entry) Handle(context Context, values []interface{}) (anomaly bool, description string, err error) {
@@ -62,12 +74,13 @@ func NewRegister() *Register {
 //
 // Deprecated: use RegisterWithAspects. A single aspect is an alias for an aspect list with
 // one element and keeps behaving exactly as it did.
-func (this *Register) Register(name string, function string, aspect string, characteristic string, bufferSize int, handler Handler) {
+func (this *Register) Register(name string, displayName string, function string, aspect string, characteristic string, bufferSize int, handler Handler) {
 	if bufferSize == 0 {
 		return
 	}
 	this.entries[name] = Entry{
 		Name:           name,
+		DisplayName:    displayName,
 		Function:       function,
 		Aspect:         aspect,
 		Characteristic: characteristic,
@@ -89,12 +102,13 @@ func (this *Register) Register(name string, function string, aspect string, char
 // is called for a value that carries all of them, each covering its own aspect subtree. Two
 // aspects of the same hierarchy therefore match nothing, because a content variable carries
 // at most one aspect per aspect class.
-func (this *Register) RegisterWithAspects(name string, function string, aspects []string, characteristic string, bufferSize int, handler Handler) {
+func (this *Register) RegisterWithAspects(name string, displayName string, function string, aspects []string, characteristic string, bufferSize int, handler Handler) {
 	if bufferSize == 0 {
 		return
 	}
 	this.entries[name] = Entry{
 		Name:           name,
+		DisplayName:    displayName,
 		Function:       function,
 		Aspects:        aspects,
 		Characteristic: characteristic,
@@ -106,12 +120,13 @@ func (this *Register) RegisterWithAspects(name string, function string, aspects 
 // RegisterWithAnyAspect stores the Handler like RegisterWithAspects, with one difference:
 // the aspects are alternatives rather than an AND on one content variable, so a registration
 // may name two aspects of the same class that no single content variable could carry together.
-func (this *Register) RegisterWithAnyAspect(name string, function string, aspects []string, characteristic string, bufferSize int, handler Handler) {
+func (this *Register) RegisterWithAnyAspect(name string, displayName string, function string, aspects []string, characteristic string, bufferSize int, handler Handler) {
 	if bufferSize == 0 {
 		return
 	}
 	this.entries[name] = Entry{
 		Name:           name,
+		DisplayName:    displayName,
 		Function:       function,
 		Aspects:        aspects,
 		MatchAnyAspect: true,

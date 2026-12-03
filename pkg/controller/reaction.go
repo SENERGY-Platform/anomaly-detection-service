@@ -30,8 +30,8 @@ import (
 	devicerepo "github.com/SENERGY-Platform/device-repository/v2/lib/client"
 )
 
-func (this *HandlerInfo) reactToAnomaly(handlerName string, deviceId string, serviceId string, desc string, timestamp int64) (err error) {
-	err = errors.Join(err, this.notify(handlerName, deviceId, serviceId, desc))
+func (this *HandlerInfo) reactToAnomaly(handlerName string, displayName string, deviceId string, serviceId string, desc string, timestamp int64) (err error) {
+	err = errors.Join(err, this.notify(displayName, deviceId, desc))
 	err = errors.Join(err, this.storeAnomalyState(handlerName, deviceId, serviceId, desc, timestamp))
 	return err
 }
@@ -43,15 +43,23 @@ type Notification struct {
 	Topic   string `json:"topic" bson:"topic"`
 }
 
-func (this *HandlerInfo) notify(handlerName string, deviceId string, serviceId string, desc string) error {
+// notificationFor builds the notification text. The notifier deduplicates on title, message
+// and topic, so the device id in the message keeps the hash unique per device, and the service
+// is left out on purpose: services of one device under one detector share a notification.
+func notificationFor(displayName string, deviceName string, deviceId string, desc string) (title string, message string) {
+	return displayName, fmt.Sprintf("%v (%v)\n%v", deviceName, deviceId, desc)
+}
+
+func (this *HandlerInfo) notify(displayName string, deviceId string, desc string) error {
 	device, err, _ := this.deviceRepoClient.ReadExtendedDevice(deviceId, InternalAdminToken, devicerepo.READ, false)
 	if err != nil {
 		return fmt.Errorf("unable to get device id=%#v err=%w", deviceId, err)
 	}
+	title, message := notificationFor(displayName, device.DisplayName, device.Id, desc)
 	msg := Notification{
 		UserId:  device.OwnerId,
-		Title:   "Anomaly Detected",
-		Message: fmt.Sprintf("%v anomaly detected for device %v (%v) in service %v\ndesc: %v\n", handlerName, device.DisplayName, device.Id, serviceId, desc),
+		Title:   title,
+		Message: message,
 		Topic:   this.config.NotificationTopic,
 	}
 	b := new(bytes.Buffer)
