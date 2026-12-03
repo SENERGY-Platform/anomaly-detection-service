@@ -51,6 +51,9 @@ type Config struct {
 	MongoAnomalyCollection               string       `json:"mongo_anomaly_collection" env_var:"MONGO_ANOMALY_COLLECTION"`
 	AnomalyDetectorAttribute             string       `json:"anomaly_detector_attribute" env_var:"ANOMALY_DETECTOR_ATTRIBUTE"`
 	InitTopics                           bool         `json:"init_topics" env_var:"INIT_TOPICS"`
+	ApiPort                              string       `json:"api_port" env_var:"API_PORT"`
+	PermissionsV2Url                     string       `json:"permissions_v2_url" env_var:"PERMISSIONS_V2_URL"`
+	ApiAccessLog                         bool         `json:"api_access_log" env_var:"API_ACCESS_LOG"`
 
 	LogLevel string       `json:"log_level"`
 	logger   *slog.Logger `json:"-"`

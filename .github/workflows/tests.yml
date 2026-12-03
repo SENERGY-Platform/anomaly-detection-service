@@ -20,6 +20,21 @@ jobs:
       - name: Build
         run: go build -v ./...
 
+      # the generated openapi files are committed so the spec is readable without a build; a
+      # diff means a handler changed without regenerating, and an untracked file means a route
+      # or a model is new, which a plain `git diff` would not notice. The swag version comes
+      # from the tool directive in go.mod, so CI generates with the version the docs came from.
+      - name: OpenAPI
+        run: |
+          go generate ./...
+          git diff --exit-code -- docs/
+          untracked="$(git ls-files --others --exclude-standard -- docs/)"
+          if [ -n "$untracked" ]; then
+            echo "go generate produced files that are not committed:"
+            echo "$untracked"
+            exit 1
+          fi
+
       - name: Test
         timeout-minutes: 240
         uses: nick-fields/retry@v2

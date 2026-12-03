@@ -18,13 +18,19 @@ package pkg
 
 import (
 	"context"
+	"sync"
+
+	"github.com/SENERGY-Platform/anomaly-detection-service/pkg/api"
 	"github.com/SENERGY-Platform/anomaly-detection-service/pkg/configuration"
 	"github.com/SENERGY-Platform/anomaly-detection-service/pkg/controller"
 	"github.com/SENERGY-Platform/anomaly-detection-service/pkg/handler"
-	"sync"
+	permissions "github.com/SENERGY-Platform/permissions-v2/pkg/client"
 )
 
 func Start(ctx context.Context, wg *sync.WaitGroup, config configuration.Config) error {
-	_, err := controller.StartController(ctx, wg, config, handler.Registry)
-	return err
+	ctrl, err := controller.StartController(ctx, wg, config, handler.Registry)
+	if err != nil {
+		return err
+	}
+	return api.Start(ctx, wg, config, ctrl.AnomalyStore(), permissions.New(config.PermissionsV2Url))
 }

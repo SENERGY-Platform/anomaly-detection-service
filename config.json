@@ -24,6 +24,9 @@
         "characteristics"
     ],
     "anomaly_detector_attribute": "anomaly-detector",
+    "api_port": "8080",
+    "permissions_v2_url": "http://permv2.permissions:8080",
+    "api_access_log": true,
 
     "log_level": "info"
 }

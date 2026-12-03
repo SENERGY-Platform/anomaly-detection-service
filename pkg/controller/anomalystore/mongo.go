@@ -111,6 +111,21 @@ func getBsonFieldObject[T any]() T {
 	return *v
 }
 
+// bsonFieldName is the companion of getBsonFieldObject for the fields it cannot carry, which is
+// every field that is not a string. It panics on an unknown name, so a rename fails at startup.
+func bsonFieldName[T any](goFieldName string) string {
+	t := reflect.TypeFor[T]()
+	field, ok := t.FieldByName(goFieldName)
+	if !ok {
+		panic(fmt.Sprintf("%v has no field %v", t.Name(), goFieldName))
+	}
+	tags, err := bsoncodec.DefaultStructTagParser.ParseStructTags(field)
+	if err != nil {
+		panic(err)
+	}
+	return tags.Name
+}
+
 func fillObjectWithItsBsonFieldNames(ptr interface{}, prefix []string, done []string) error {
 	ptrval := reflect.ValueOf(ptr)
 	objval := reflect.Indirect(ptrval)

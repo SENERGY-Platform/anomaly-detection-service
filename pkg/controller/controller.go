@@ -367,3 +367,8 @@ func (this converterAdapter) Cast(_ context.Context, in interface{}, from marsha
 func (this converterAdapter) CastWithExtension(_ context.Context, in interface{}, from marshaller.CharacteristicId, to marshaller.CharacteristicId, extensions []models.ConverterExtension) (interface{}, error) {
 	return this.converter.CastWithExtension(in, from, to, extensions)
 }
+
+// AnomalyStore is the store the API reads from.
+func (this *Controller) AnomalyStore() *anomalystore.Mongo {
+	return this.anomalyStore
+}
