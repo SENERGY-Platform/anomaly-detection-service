@@ -146,3 +146,80 @@ func TestRegisterWithAspectsIgnoresEmptyBuffer(t *testing.T) {
 		t.Errorf("expected no entry, got %#v", reg.List())
 	}
 }
+
+// TestRegisterAspectMatchMode pins which registration makes the aspects a choice.
+// GetAspects answers the same either way, so the flag is the only thing that tells a handler
+// matching any of its aspects apart from one needing all of them.
+func TestRegisterAspectMatchMode(t *testing.T) {
+	aspectIds := []string{"urn:infai:ses:aspect:a", "urn:infai:ses:aspect:b"}
+	functionId := "urn:infai:ses:measuring-function:f"
+	characteristicId := "urn:infai:ses:characteristic:c"
+
+	tests := []struct {
+		name            string
+		register        func(reg *Register)
+		expectedAspects []string
+		expectedAny     bool
+	}{
+		{
+			name: "deprecated single aspect is not a choice",
+			register: func(reg *Register) {
+				reg.Register("test", functionId, aspectIds[0], characteristicId, 2, noopHandler{})
+			},
+			expectedAspects: []string{aspectIds[0]},
+			expectedAny:     false,
+		},
+		{
+			name: "aspect list is not a choice",
+			register: func(reg *Register) {
+				reg.RegisterWithAspects("test", functionId, aspectIds, characteristicId, 2, noopHandler{})
+			},
+			expectedAspects: aspectIds,
+			expectedAny:     false,
+		},
+		{
+			name: "any aspect list is a choice",
+			register: func(reg *Register) {
+				reg.RegisterWithAnyAspect("test", functionId, aspectIds, characteristicId, 2, noopHandler{})
+			},
+			expectedAspects: aspectIds,
+			expectedAny:     true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			reg := NewRegister()
+			test.register(reg)
+			list := reg.List()
+			if len(list) != 1 {
+				t.Errorf("expected 1 entry, got %v", len(list))
+				return
+			}
+			if !reflect.DeepEqual(list[0].GetAspects(), test.expectedAspects) {
+				t.Errorf("unexpected aspects\ne=%#v\na=%#v\n", test.expectedAspects, list[0].GetAspects())
+			}
+			if list[0].MatchAnyAspect != test.expectedAny {
+				t.Errorf("unexpected MatchAnyAspect: %v", list[0].MatchAnyAspect)
+			}
+			if list[0].Function != functionId {
+				t.Errorf("unexpected function: %v", list[0].Function)
+			}
+			if list[0].Characteristic != characteristicId {
+				t.Errorf("unexpected characteristic: %v", list[0].Characteristic)
+			}
+			if list[0].BufferSize != 2 {
+				t.Errorf("unexpected buffer size: %v", list[0].BufferSize)
+			}
+		})
+	}
+}
+
+// TestRegisterWithAnyAspectIgnoresEmptyBuffer keeps the skip rule of the other registrations
+// on the new one: a handler that never gets values is not stored.
+func TestRegisterWithAnyAspectIgnoresEmptyBuffer(t *testing.T) {
+	reg := NewRegister()
+	reg.RegisterWithAnyAspect("test", "urn:infai:ses:measuring-function:f", []string{"urn:infai:ses:aspect:a"}, "urn:infai:ses:characteristic:c", 0, noopHandler{})
+	if len(reg.List()) != 0 {
+		t.Errorf("expected no entry, got %#v", reg.List())
+	}
+}

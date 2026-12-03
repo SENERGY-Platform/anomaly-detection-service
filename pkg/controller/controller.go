@@ -198,22 +198,8 @@ func (this *Controller) LoadRegister(register *handler.Register) (serviceIds []s
 	}
 
 	for _, h := range register.List() {
-		selectables, _, err := this.selectionClient.GetSelectables(context.Background(), InternalAdminToken, []models.DeviceGroupFilterCriteria{
-			{
-				Interaction: models.EVENT,
-				FunctionId:  h.Function,
-				AspectIds:   h.GetAspects(),
-			},
-		}, &client.GetSelectablesOptions{
-			IncludeGroups:               false,
-			IncludeImports:              false,
-			IncludeDevices:              true,
-			IncludeIdModified:           false,
-			WithLocalDeviceIds:          nil,
-			FilterByDeviceAttributeKeys: []string{this.config.AnomalyDetectorAttribute},
-		})
+		selectables, err := this.getSelectables(h)
 		if err != nil {
-			this.config.GetLogger().Error("unable to GetSelectables", "error", err)
 			return nil, err
 		}
 		this.config.GetLogger().Debug("found selectables", "handler", h.Name, "count", len(selectables))
@@ -236,6 +222,74 @@ func (this *Controller) LoadRegister(register *handler.Register) (serviceIds []s
 		this.handler = append(this.handler, entry)
 	}
 	return serviceIds, nil
+}
+
+// getSelectables finds the devices and services a handler is called for. The aspects of an
+// entry that matches any of them are queried one by one, because the device-selection reads
+// several aspect ids of one criteria as an AND and would select nothing for such an entry.
+func (this *Controller) getSelectables(h handler.Entry) (result []deviceselectionmodel.Selectable, err error) {
+	aspectIds := h.GetAspects()
+	if !h.MatchAnyAspect || len(aspectIds) < 2 {
+		return this.getSelectablesByCriteria(h.Function, aspectIds)
+	}
+	for _, aspectId := range aspectIds {
+		selectables, err := this.getSelectablesByCriteria(h.Function, []string{aspectId})
+		if err != nil {
+			return nil, err
+		}
+		result = mergeSelectables(result, selectables)
+	}
+	return result, nil
+}
+
+func (this *Controller) getSelectablesByCriteria(functionId string, aspectIds []string) ([]deviceselectionmodel.Selectable, error) {
+	selectables, _, err := this.selectionClient.GetSelectables(context.Background(), InternalAdminToken, []models.DeviceGroupFilterCriteria{
+		{
+			Interaction: models.EVENT,
+			FunctionId:  functionId,
+			AspectIds:   aspectIds,
+		},
+	}, &client.GetSelectablesOptions{
+		IncludeGroups:               false,
+		IncludeImports:              false,
+		IncludeDevices:              true,
+		IncludeIdModified:           false,
+		WithLocalDeviceIds:          nil,
+		FilterByDeviceAttributeKeys: []string{this.config.AnomalyDetectorAttribute},
+	})
+	if err != nil {
+		this.config.GetLogger().Error("unable to GetSelectables", "aspect-ids", aspectIds, "error", err)
+		return nil, err
+	}
+	return selectables, nil
+}
+
+// mergeSelectables keeps one entry per device and unions its services, so a device found
+// through two aspects is handled once: HandlerInfo.Send stops at the first entry of a device,
+// and a second entry would mean a second buffer and a second anomaly for the same reading.
+// Entries without a device are dropped, they carry no device id to merge on.
+func mergeSelectables(into []deviceselectionmodel.Selectable, add []deviceselectionmodel.Selectable) []deviceselectionmodel.Selectable {
+	for _, selectable := range add {
+		if selectable.Device == nil {
+			continue
+		}
+		index := slices.IndexFunc(into, func(known deviceselectionmodel.Selectable) bool {
+			return known.Device != nil && known.Device.Id == selectable.Device.Id
+		})
+		if index < 0 {
+			// the services are cloned because a later merge appends to them, which must not
+			// reach the backing array the caller still holds
+			selectable.Services = slices.Clone(selectable.Services)
+			into = append(into, selectable)
+			continue
+		}
+		for _, service := range selectable.Services {
+			if !slices.ContainsFunc(into[index].Services, func(known models.Service) bool { return known.Id == service.Id }) {
+				into[index].Services = append(into[index].Services, service)
+			}
+		}
+	}
+	return into
 }
 
 func (this *Controller) createRouterEntry(h handler.Entry, match []deviceselectionmodel.Selectable, protocols map[string]models.Protocol) (HandlerInfo, error) {

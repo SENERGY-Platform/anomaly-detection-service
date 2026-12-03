@@ -27,8 +27,11 @@ type Entry struct {
 	Function string
 	// Aspect is deprecated: use Aspects. It is kept as an alias for an Aspects list with
 	// one element, so a registration that names a single aspect keeps its old meaning.
-	Aspect         string
-	Aspects        []string
+	Aspect  string
+	Aspects []string
+	// MatchAnyAspect makes Aspects a choice instead of an AND set: a device matching through
+	// any one of them is selected, and one matching through several is still handled once.
+	MatchAnyAspect bool
 	Characteristic string
 	BufferSize     int
 	Handler        Handler
@@ -94,6 +97,24 @@ func (this *Register) RegisterWithAspects(name string, function string, aspects 
 		Name:           name,
 		Function:       function,
 		Aspects:        aspects,
+		Characteristic: characteristic,
+		BufferSize:     bufferSize,
+		Handler:        handler,
+	}
+}
+
+// RegisterWithAnyAspect stores the Handler like RegisterWithAspects, with one difference:
+// the aspects are alternatives rather than an AND on one content variable, so a registration
+// may name two aspects of the same class that no single content variable could carry together.
+func (this *Register) RegisterWithAnyAspect(name string, function string, aspects []string, characteristic string, bufferSize int, handler Handler) {
+	if bufferSize == 0 {
+		return
+	}
+	this.entries[name] = Entry{
+		Name:           name,
+		Function:       function,
+		Aspects:        aspects,
+		MatchAnyAspect: true,
 		Characteristic: characteristic,
 		BufferSize:     bufferSize,
 		Handler:        handler,
