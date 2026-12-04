@@ -35,17 +35,28 @@ func (this *Controller) updateConsumer(serviceIds []string) error {
 	return this.consumer.UpdateTopics(topics)
 }
 
+// consumerEnvelope is a device topic message. A message with a correction field
+// corrects an earlier value and is not an input for the models.
+type consumerEnvelope struct {
+	model.EventMessage
+	Correction json.RawMessage `json:"correction"`
+}
+
 func (this *Controller) HandleConsumerMessage(msg model.ConsumerMessage) (err error) {
-	event := model.EventMessage{}
-	err = json.Unmarshal(msg.Message, &event)
+	envelope := consumerEnvelope{}
+	err = json.Unmarshal(msg.Message, &envelope)
 	if err != nil {
 		err = fmt.Errorf("unable to unmarshal event: err=%#v msg=%#v", err.Error(), string(msg.Message))
 		this.config.GetLogger().Error("unable to unmarshal event", "error", err, "msg", string(msg.Message))
 		err = errors.Join(err, model.ErrWillBeIgnored)
 		return err
 	}
+	if len(envelope.Correction) > 0 {
+		this.config.GetLogger().Debug("skipping correction, models do not take corrections", "device_id", envelope.DeviceId, "service_id", envelope.ServiceId)
+		return nil
+	}
 	eventWithTimestamp := model.EventMessageWithTimestamp{
-		EventMessage: event,
+		EventMessage: envelope.EventMessage,
 		Timestamp:    msg.Timestamp,
 	}
 	//no usable timestamp: the zero time, the unix epoch or before
