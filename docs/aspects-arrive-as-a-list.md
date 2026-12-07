@@ -60,6 +60,25 @@ Two consequences for whoever writes a registration:
   nothing is logged beyond the selectable count at debug level. A registration that never fires
   looks exactly like a platform without matching devices.
 
+## Any-aspect registrations are a choice, on both sides
+
+```go
+Registry.RegisterWithAnyAspect(name, displayName, functionId, []string{a, b, ...}, characteristicId, bufferSize, handler)
+```
+
+sets `Entry.MatchAnyAspect` and turns the list into alternatives. Two places have to honour that,
+because both the device-selection and the marshaller read a list of aspects as an AND:
+
+- **Selection** (`getSelectables`) queries one criteria per aspect and merges the hits per device.
+- **Unmarshalling** (`outputPath`) asks the marshaller once per aspect node and takes the first
+  node that yields a path. The order is the registration order. `getAspectNodes` restores it
+  after the fetch, because `ListAspectNodes` returns the nodes sorted by name.
+
+Up to `v0.5.0` only the selection did this. The topics of a matching device were consumed, and
+every message then failed with `no output path found for criteria` because its variable did not
+carry all aspects at once. A registration that selects devices but never fires logs that warning
+per message, which tells it apart from one that selects nothing.
+
 ## Aspect nodes come from the device-repository, not from the ids
 
 `Controller.getAspectNodes` resolves the registered aspect ids to `models.AspectNode`. The nodes
