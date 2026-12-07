@@ -281,3 +281,36 @@ func TestEntryGetDisplayName(t *testing.T) {
 		})
 	}
 }
+
+// TestKwhHandlersAspects pins the aspects of the three kWh handlers: the order is the order
+// the marshaller tries them in.
+func TestKwhHandlersAspects(t *testing.T) {
+	expected := []string{
+		"urn:infai:ses:aspect:fdc999eb-d366-44e8-9d24-bfd48d5fece1", // Total
+		"urn:infai:ses:aspect:74a7b913-73ac-42b7-9b35-573f2c1e97cf", // Consumption
+		"urn:infai:ses:aspect:412a48ad-3a80-46f7-8b99-408c4b9c3528", // Electricity
+		"urn:infai:ses:aspect:1d69d3b6-d16f-430c-bf58-f23b26cd84c4", // Heating
+	}
+	names := []string{
+		"big_jump_anom_electricity_consumption_total_kwh",
+		"jump_back_anom_electricity_consumption_total_kwh",
+		"zero_reading_anom_electricity_consumption_total_kwh",
+	}
+	entries := map[string]Entry{}
+	for _, entry := range Registry.List() {
+		entries[entry.Name] = entry
+	}
+	for _, name := range names {
+		entry, ok := entries[name]
+		if !ok {
+			t.Errorf("%v is not registered", name)
+			continue
+		}
+		if !entry.MatchAnyAspect {
+			t.Errorf("%v does not match any aspect", name)
+		}
+		if !reflect.DeepEqual(entry.GetAspects(), expected) {
+			t.Errorf("unexpected aspects for %v\ne=%#v\na=%#v\n", name, expected, entry.GetAspects())
+		}
+	}
+}

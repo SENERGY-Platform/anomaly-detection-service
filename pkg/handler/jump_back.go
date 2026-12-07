@@ -27,6 +27,8 @@ func init() {
 	Registry.RegisterWithAnyAspect("jump_back_anom_electricity_consumption_total_kwh", "Meter reading jumped back", "urn:infai:ses:measuring-function:474471c3-e401-4b54-8963-53739a3b1de4", []string{
 		"urn:infai:ses:aspect:fdc999eb-d366-44e8-9d24-bfd48d5fece1", // Total
 		"urn:infai:ses:aspect:74a7b913-73ac-42b7-9b35-573f2c1e97cf", // Consumption
+		"urn:infai:ses:aspect:412a48ad-3a80-46f7-8b99-408c4b9c3528", // Electricity
+		"urn:infai:ses:aspect:1d69d3b6-d16f-430c-bf58-f23b26cd84c4", // Heating
 	}, "urn:infai:ses:characteristic:3febed55-ba9b-43dc-8709-9c73bae3716e", jumpBackBufferSize, JumpBackHandler{})
 
 	/* Get Volume, Water, Liter */

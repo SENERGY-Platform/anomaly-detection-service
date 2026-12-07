@@ -23,6 +23,7 @@ import (
 
 	"github.com/SENERGY-Platform/anomaly-detection-service/pkg/model"
 	"github.com/SENERGY-Platform/device-selection/v2/pkg/model/devicemodel"
+	"github.com/SENERGY-Platform/models/go/models"
 )
 
 func (this *HandlerInfo) marshal(rawValue map[string]interface{}, service devicemodel.Service) (value interface{}, err error) {
@@ -30,12 +31,33 @@ func (this *HandlerInfo) marshal(rawValue map[string]interface{}, service device
 	if !ok {
 		return value, fmt.Errorf("unknown service protocol: %s -> %w", service.ProtocolId, model.ErrWillBeIgnored)
 	}
-	paths := this.marshaller.GetOutputPaths(service, this.handler.Function, this.aspectNodes)
+	path, err := this.outputPath(service)
+	if err != nil {
+		return value, err
+	}
+	return this.marshaller.Unmarshal(context.Background(), protocol, service, this.handler.Characteristic, path, nil, rawValue)
+}
+
+// outputPath finds the path of the variable the handler reads. For an any-aspect entry the
+// aspect nodes are alternatives: the marshaller reads several nodes as an AND, so it is asked
+// once per node and the first node, in registration order, that yields a path wins.
+func (this *HandlerInfo) outputPath(service devicemodel.Service) (string, error) {
+	var paths []string
+	if this.handler.MatchAnyAspect && len(this.aspectNodes) > 1 {
+		for _, node := range this.aspectNodes {
+			paths = this.marshaller.GetOutputPaths(service, this.handler.Function, []models.AspectNode{node})
+			if len(paths) > 0 {
+				break
+			}
+		}
+	} else {
+		paths = this.marshaller.GetOutputPaths(service, this.handler.Function, this.aspectNodes)
+	}
 	if len(paths) > 1 {
 		this.config.GetLogger().Warn("only first path found by FunctionId and AspectNodes is used for Unmarshal", "service_id", service.Id, "paths", paths)
 	}
 	if len(paths) == 0 {
-		return value, errors.New("no output path found for criteria")
+		return "", errors.New("no output path found for criteria")
 	}
-	return this.marshaller.Unmarshal(context.Background(), protocol, service, this.handler.Characteristic, paths[0], nil, rawValue)
+	return paths[0], nil
 }

@@ -272,12 +272,15 @@ func TestIntegrationAspectList(t *testing.T) {
 	deprecatedAspect := &TestHandler{}
 	singleElementList := &TestHandler{}
 	unsatisfiable := &TestHandler{}
+	anyAspect := &TestHandler{}
 
 	reg := handler.NewRegister()
 	reg.RegisterWithAspects("both", "Both aspects", functionId, []string{aspectAId, aspectBId}, characteristicId1, 2, bothAspects)
 	reg.Register("deprecated", "Deprecated aspect", functionId, aspectAId, characteristicId1, 2, deprecatedAspect)
 	reg.RegisterWithAspects("single-element-list", "Single element list", functionId, []string{aspectAId}, characteristicId1, 2, singleElementList)
 	reg.RegisterWithAspects("unsatisfiable", "Unsatisfiable", functionId, []string{aspectAId, aspectCId}, characteristicId1, 2, unsatisfiable)
+
+	reg.RegisterWithAnyAspect("any", "Any aspect", functionId, []string{aspectCId, aspectBId}, characteristicId1, 2, anyAspect)
 
 	ctrl, err := controller.StartController(ctx, wg, config, reg)
 	if err != nil {
@@ -349,6 +352,14 @@ func TestIntegrationAspectList(t *testing.T) {
 	t.Run("single element list is the alias of the deprecated aspect", func(t *testing.T) {
 		if !reflect.DeepEqual(singleElementList.Inputs, deprecatedAspect.Inputs) {
 			t.Errorf("single element list and deprecated aspect disagree\ndeprecated=%#v\nlist=%#v\n", deprecatedAspect.Inputs, singleElementList.Inputs)
+		}
+	})
+
+	// The variable carries b but not c: the choice has to reach the marshaller as a choice too,
+	// or the path lookup ANDs both aspects again and the handler is never called.
+	t.Run("any aspect matches a variable carrying one of them", func(t *testing.T) {
+		if !reflect.DeepEqual(anyAspect.Inputs, expectedInputs) {
+			t.Errorf("unexpected inputs\ne=%#v\na=%#v\n", expectedInputs, anyAspect.Inputs)
 		}
 	})
 
