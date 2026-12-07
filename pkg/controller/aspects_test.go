@@ -20,6 +20,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"sort"
 	"testing"
 
 	"github.com/SENERGY-Platform/anomaly-detection-service/pkg/configuration"
@@ -66,6 +67,8 @@ func (this *aspectNodeRepo) ListAspectNodes(options devicerepo.AspectListOptions
 			result = append(result, node)
 		}
 	}
+	// the device-repository sorts a listing by name, whatever order the ids were given in
+	sort.SliceStable(result, func(i, j int) bool { return result[i].Name < result[j].Name })
 	return result, int64(len(result)), nil, 200
 }
 
@@ -120,6 +123,19 @@ func TestGetAspectNodes(t *testing.T) {
 		}
 		if !slices.Contains(nodes[0].DescendentIds, aspectASub) {
 			t.Errorf("expected %v in descendent ids, got %#v", aspectASub, nodes[0].DescendentIds)
+		}
+	})
+
+	// The repository answers sorted by name, but a handler tries its aspects in the order it
+	// registered them.
+	t.Run("nodes follow the requested order", func(t *testing.T) {
+		nodes, err := newAspectTestController(newAspectNodeRepo()).getAspectNodes([]string{aspectC, aspectA, aspectB})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if !reflect.DeepEqual(nodeIds(nodes), []string{aspectC, aspectA, aspectB}) {
+			t.Errorf("unexpected nodes %#v", nodeIds(nodes))
 		}
 	})
 

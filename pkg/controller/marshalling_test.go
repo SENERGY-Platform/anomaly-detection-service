@@ -98,3 +98,25 @@ func TestOutputPathAllAspectsStaysAnd(t *testing.T) {
 		t.Errorf("expected an error, got path %q", path)
 	}
 }
+
+// Two variables of one service match, the one declared first carries the aspect registered
+// last. The aspect registered first has to win, whatever order the repository lists nodes in.
+func TestOutputPathAnyAspectPrefersRegistrationOrder(t *testing.T) {
+	service := models.Service{
+		Id: "s",
+		Outputs: []models.Content{{
+			ContentVariable: models.ContentVariable{
+				Name: "root",
+				SubContentVariables: []models.ContentVariable{
+					{Name: "later", AspectId: aspectA, FunctionId: marshalTestFunction},
+					{Name: "first", AspectId: aspectB, FunctionId: marshalTestFunction},
+				},
+			},
+		}},
+	}
+	entry := handler.Entry{Name: "any", Aspects: []string{aspectB, aspectA}, MatchAnyAspect: true}
+	path, err := newMarshalTestInfo(t, entry, aspectB, aspectA).outputPath(service)
+	if err != nil || path != "root.first" {
+		t.Errorf("path=%q err=%v", path, err)
+	}
+}

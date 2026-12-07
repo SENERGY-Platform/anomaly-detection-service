@@ -40,7 +40,8 @@ func (this *HandlerInfo) marshal(rawValue map[string]interface{}, service device
 
 // outputPath finds the path of the variable the handler reads. For an any-aspect entry the
 // aspect nodes are alternatives: the marshaller reads several nodes as an AND, so it is asked
-// once per node and the first node, in registration order, that yields a path wins.
+// once per node and the first node that yields a path wins. The nodes are in registration order,
+// which getAspectNodes guarantees.
 func (this *HandlerInfo) outputPath(service devicemodel.Service) (string, error) {
 	var paths []string
 	if this.handler.MatchAnyAspect && len(this.aspectNodes) > 1 {

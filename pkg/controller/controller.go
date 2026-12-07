@@ -318,6 +318,9 @@ func (this *Controller) createRouterEntry(h handler.Entry, match []deviceselecti
 // method posts a bare array while the endpoint it calls expects {"ids": [...]}, so it answers
 // 400 against its own service (device-repository v2.2.1).
 //
+// The listing is sorted by name, so the nodes are put back in the order of aspectIds: an
+// any-aspect handler tries its aspects in registration order.
+//
 // An aspect that resolves to no node is an error rather than a node that matches nothing,
 // because a handler registered for a misspelled aspect would otherwise silently never run.
 func (this *Controller) getAspectNodes(aspectIds []string) (result []models.AspectNode, err error) {
@@ -340,7 +343,12 @@ func (this *Controller) getAspectNodes(aspectIds []string) (result []models.Aspe
 		this.config.GetLogger().Error("unable to get aspect nodes", "aspect-ids", aspectIds, "error", err)
 		return nil, err
 	}
-	return result, nil
+	ordered := make([]models.AspectNode, 0, len(aspectIds))
+	for _, aspectId := range aspectIds {
+		index := slices.IndexFunc(result, func(node models.AspectNode) bool { return node.Id == aspectId })
+		ordered = append(ordered, result[index])
+	}
+	return ordered, nil
 }
 
 func (this *Controller) hasAnomalyDetectorAttribute(device *deviceselectionmodel.PermSearchDevice) bool {
