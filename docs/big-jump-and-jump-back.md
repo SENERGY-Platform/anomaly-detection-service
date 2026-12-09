@@ -174,6 +174,20 @@ Rejected: sorting the readings by receive time. Two readings that were processed
 order had arrived 44 ms apart, and where the order flips is not known, so it is unclear whether
 the receive time would even show the right order.
 
+A reading received at or before the newest reading in the buffer is skipped by jump_back, equal
+times included. A device that reconnects flushes its backlog within the same millisecond, partly
+in descending order, such as 102565.8, .7, .6, .5, .4, which would otherwise look like a
+confirmed drop. Readings whose receive times increase in processing order are compared as
+before. Other handlers take every reading.
+
+- The receive time of the newest reading is stored next to the buffer as
+  `{jump_back_…_<device>_<service>}_newest_time`, unix nanoseconds as a decimal string, written in
+  one transaction with the reading. A buffer without it, or with an unreadable one, takes the next
+  reading.
+- A receive time after now is taken as now, so a producer clock running ahead cannot hide later
+  readings. A message without a usable time is neither checked nor recorded.
+- The reset after a meter swap keeps the newest reading, and the stored time is still its time.
+
 ## zero_reading
 
 A meter that reports zero all the time still sends messages, so neither big_jump nor jump_back
@@ -231,4 +245,6 @@ is a few kB in Valkey per device and service, and the first report comes after 1
 ## After a rollout
 
 big_jump learns from scratch: for about one to two days per meter it reports nothing.
+jump_back keeps its buffers. Their first reading after the rollout is taken without a time
+check, as before.
 zero_reading reports nothing until 100 messages per meter are buffered.

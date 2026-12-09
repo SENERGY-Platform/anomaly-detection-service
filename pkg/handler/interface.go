@@ -38,6 +38,12 @@ type MeterSwapAware interface {
 	ExplainedByMeterSwap() bool
 }
 
+// NewerValuesOnly is implemented by handlers that only take a value received after the newest one
+// in their buffer. A device flushing a backlog delivers values with equal or older times, in any order.
+type NewerValuesOnly interface {
+	TakesNewerValuesOnly() bool
+}
+
 type Context struct {
 	DeviceId  string
 	ServiceId string

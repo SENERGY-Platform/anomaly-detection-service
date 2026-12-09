@@ -154,7 +154,13 @@ func newSilenceWatch(store silenceStore, report func(pair silencePair, since tim
 
 // receiptTime caps a receipt at now, so a producer clock running ahead cannot postpone a report.
 func (this *silenceWatch) receiptTime(t time.Time) time.Time {
-	if now := this.now(); t.After(now) {
+	return capAtNow(t, this.now())
+}
+
+// capAtNow returns now for a message time after now, which only a producer clock running ahead
+// can cause.
+func capAtNow(t time.Time, now time.Time) time.Time {
+	if t.After(now) {
 		return now
 	}
 	return t

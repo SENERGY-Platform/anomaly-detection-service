@@ -75,3 +75,8 @@ func (this JumpBackHandler) Handle(context Context, values []interface{}) (anoma
 func (this JumpBackHandler) ExplainedByMeterSwap() bool {
 	return true
 }
+
+// TakesNewerValuesOnly is true: a backlog flushed in descending order looks like this finding.
+func (this JumpBackHandler) TakesNewerValuesOnly() bool {
+	return true
+}

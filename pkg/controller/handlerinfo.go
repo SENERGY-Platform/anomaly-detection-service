@@ -45,6 +45,8 @@ type HandlerInfo struct {
 	anomalyStore     *anomalystore.Mongo
 	meterSwaps       meterSwapLookup
 	meterSwapWindow  time.Duration
+	// now is time.Now when nil
+	now func() time.Time
 }
 
 func (this *HandlerInfo) Send(msg model.EventMessageWithTimestamp) error {
@@ -66,21 +68,9 @@ func (this *HandlerInfo) do(deviceId string, service models.Service, rawValue ma
 	if err != nil {
 		return errors.Join(fmt.Errorf("unable to marshal"), err, model.ErrWillBeIgnored)
 	}
-	list, err := this.storeAndListValues(this.handler.Name, deviceId, service.Id, this.handler.BufferSize, marshalledValue)
+	anomaly, desc, err := this.detect(deviceId, service.Id, marshalledValue, timestamp)
 	if err != nil {
-		return fmt.Errorf("unable to storeAndListValues: %w", err)
-	}
-	if len(list) < this.handler.BufferSize {
-		return nil
-	}
-	anomaly, desc, err := this.callHandler(Context{
-		DeviceId:  deviceId,
-		ServiceId: service.Id,
-		Store:     &Store{ValKeyClient: this.valKeyClient},
-		Time:      timestamp,
-	}, list)
-	if err != nil {
-		return errors.Join(fmt.Errorf("unable to handle"), err, model.ErrWillBeIgnored)
+		return err
 	}
 	if anomaly && !this.explainedByMeterSwap(deviceId, service.Id, timestamp) {
 		err = this.reactToAnomaly(this.handler.Name, this.handler.GetDisplayName(), deviceId, service.Id, desc, timestamp.Unix())
@@ -89,6 +79,53 @@ func (this *HandlerInfo) do(deviceId string, service models.Service, rawValue ma
 		}
 	}
 	return nil
+}
+
+// detect stores the value and runs the handler once the buffer is full. A handler that takes newer
+// values only does not see a value received at or before the newest one in its buffer.
+func (this *HandlerInfo) detect(deviceId string, serviceId string, value interface{}, timestamp time.Time) (anomaly bool, desc string, err error) {
+	var receivedAt *time.Time
+	if this.takesNewerValuesOnly() && timestamp.Unix() > 0 {
+		at := capAtNow(timestamp, this.clock())
+		notNewer, err := this.notNewer(this.handler.Name, deviceId, serviceId, at)
+		if err != nil {
+			return false, "", fmt.Errorf("unable to read the time of the newest value: %w", err)
+		}
+		if notNewer {
+			this.config.GetLogger().Debug("value not newer than the newest buffered one, skipped", "handler", this.handler.Name, "device", deviceId, "service", serviceId, "value_time", timestamp)
+			return false, "", nil
+		}
+		receivedAt = &at
+	}
+	list, err := this.storeAndListValuesAt(this.handler.Name, deviceId, serviceId, this.handler.BufferSize, value, receivedAt)
+	if err != nil {
+		return false, "", fmt.Errorf("unable to storeAndListValues: %w", err)
+	}
+	if len(list) < this.handler.BufferSize {
+		return false, "", nil
+	}
+	anomaly, desc, err = this.callHandler(Context{
+		DeviceId:  deviceId,
+		ServiceId: serviceId,
+		Store:     &Store{ValKeyClient: this.valKeyClient},
+		Time:      timestamp,
+	}, list)
+	if err != nil {
+		return false, "", errors.Join(fmt.Errorf("unable to handle"), err, model.ErrWillBeIgnored)
+	}
+	return anomaly, desc, nil
+}
+
+func (this *HandlerInfo) takesNewerValuesOnly() bool {
+	newerOnly, ok := this.handler.Handler.(handler.NewerValuesOnly)
+	return ok && newerOnly.TakesNewerValuesOnly()
+}
+
+func (this *HandlerInfo) clock() time.Time {
+	if this.now == nil {
+		return time.Now()
+	}
+	return this.now()
 }
 
 type Context = handler.Context
