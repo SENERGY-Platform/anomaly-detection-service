@@ -16,7 +16,17 @@
 
 package controller
 
-import "testing"
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/SENERGY-Platform/anomaly-detection-service/pkg/configuration"
+	devicerepo "github.com/SENERGY-Platform/device-repository/v2/lib/client"
+	devicerepomodel "github.com/SENERGY-Platform/device-repository/v2/lib/model"
+	"github.com/SENERGY-Platform/models/go/models"
+)
 
 func TestNotificationFor(t *testing.T) {
 	tests := []struct {
@@ -57,5 +67,44 @@ func TestNotificationFor(t *testing.T) {
 				t.Errorf("unexpected message\ne=%q\na=%q\n", test.expectedMessage, message)
 			}
 		})
+	}
+}
+
+// deviceReadRepo answers device reads and nothing else.
+type deviceReadRepo struct {
+	devicerepo.Interface
+}
+
+func (deviceReadRepo) ReadExtendedDevice(id string, _ string, _ devicerepomodel.AuthAction, _ bool) (models.ExtendedDevice, error, int) {
+	return models.ExtendedDevice{Device: models.Device{Id: id, Name: id, OwnerId: "owner"}}, nil, 200
+}
+
+// A notifier that never answers must not block the caller: the consumer and the silence sweep
+// both wait for notify.
+func TestNotifyTimesOut(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+
+	previous := notifyTimeout
+	notifyTimeout = 200 * time.Millisecond
+	defer func() { notifyTimeout = previous }()
+
+	info := &HandlerInfo{config: configuration.Config{NotificationUrl: server.URL}, deviceRepoClient: deviceReadRepo{}}
+	done := make(chan error, 1)
+	go func() { done <- info.notify("Display", "d", "desc") }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("expected a timeout error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("notify did not return although the notifier hangs")
 	}
 }

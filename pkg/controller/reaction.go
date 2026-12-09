@@ -50,6 +50,10 @@ func notificationFor(displayName string, deviceName string, deviceId string, des
 	return displayName, fmt.Sprintf("%v (%v)\n%v", deviceName, deviceId, desc)
 }
 
+// notifyTimeout bounds a notification, because http.DefaultClient has none and a hanging notifier
+// would otherwise block the consumer or the silence sweep for good.
+var notifyTimeout = 5 * time.Second
+
 func (this *HandlerInfo) notify(displayName string, deviceId string, desc string) error {
 	device, err, _ := this.deviceRepoClient.ReadExtendedDevice(deviceId, InternalAdminToken, devicerepo.READ, false)
 	if err != nil {
@@ -69,17 +73,18 @@ func (this *HandlerInfo) notify(displayName string, deviceId string, desc string
 	}
 	endpoint := this.config.NotificationUrl + "/notifications?ignore_duplicates_within_seconds=" + strconv.FormatInt(this.config.NotificationsIgnoreDuplicatesWithinS, 10)
 	this.config.GetLogger().Debug("send notification", "userId", msg.UserId, "endpoint", endpoint, "msg", msg)
-	req, err := http.NewRequest("POST", endpoint, b)
+	ctx, cancel := context.WithTimeout(context.Background(), notifyTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, b)
 	if err != nil {
 		return err
 	}
-	ctx, _ := context.WithTimeout(context.Background(), 5*time.Second)
-	req.WithContext(ctx)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return err
 	}
+	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		respMsg, _ := io.ReadAll(resp.Body)
 		this.config.GetLogger().Error("unexpected response status from notifier", "status", resp.StatusCode, "body", string(respMsg))
