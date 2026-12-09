@@ -34,10 +34,14 @@ type EventMessage struct {
 }
 
 type ConsumerMessage struct {
-	Topic     string    `json:"topic"`
-	Partition int       `json:"partition"`
-	Message   []byte    `json:"message"`
-	Timestamp time.Time `json:"timestamp"`
+	Topic     string `json:"topic"`
+	Partition int    `json:"partition"`
+	Offset    int64  `json:"offset"`
+	// HighWaterMark is the offset after the last message of the partition when the message was
+	// fetched, 0 if unknown.
+	HighWaterMark int64     `json:"high_water_mark"`
+	Message       []byte    `json:"message"`
+	Timestamp     time.Time `json:"timestamp"`
 }
 
 var ErrWithRetry = errors.New("will be retried")

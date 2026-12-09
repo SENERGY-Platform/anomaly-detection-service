@@ -34,6 +34,9 @@ const (
 	// silenceReportedKey is a hash: field is the device id, value the last receipt the reported
 	// episode started from.
 	silenceReportedKey = "silence_reported"
+	// silenceResumedKey is a hash: field is the device id, value when its last reported episode
+	// ended, unix milliseconds.
+	silenceResumedKey = "silence_resumed"
 )
 
 // claimScript sets the reported marker unless it already names this episode, in one step, so two
@@ -72,7 +75,7 @@ func parseSilenceMember(member string) (silencePair, error) {
 	return silencePair{DeviceId: parts[0], ServiceId: parts[1]}, nil
 }
 
-func silenceEpisode(since time.Time) string {
+func silenceMillis(since time.Time) string {
 	return strconv.FormatInt(since.UnixMilli(), 10)
 }
 
@@ -125,12 +128,45 @@ func (this *valkeySilenceStore) LastReceipts(ctx context.Context) (map[silencePa
 }
 
 func (this *valkeySilenceStore) Claim(ctx context.Context, deviceId string, since time.Time) (bool, error) {
-	claimed, err := claimScript.Exec(ctx, this.client, []string{silenceReportedKey}, []string{deviceId, silenceEpisode(since)}).AsInt64()
+	claimed, err := claimScript.Exec(ctx, this.client, []string{silenceReportedKey}, []string{deviceId, silenceMillis(since)}).AsInt64()
 	return claimed == 1, err
 }
 
 func (this *valkeySilenceStore) Unclaim(ctx context.Context, deviceId string, since time.Time) error {
-	return unclaimScript.Exec(ctx, this.client, []string{silenceReportedKey}, []string{deviceId, silenceEpisode(since)}).Error()
+	return unclaimScript.Exec(ctx, this.client, []string{silenceReportedKey}, []string{deviceId, silenceMillis(since)}).Error()
+}
+
+func (this *valkeySilenceStore) Resume(ctx context.Context, deviceId string, t time.Time) error {
+	cmd := this.client.B().Hset().Key(silenceResumedKey).FieldValue().FieldValue(deviceId, silenceMillis(t)).Build()
+	return this.client.Do(ctx, cmd).Error()
+}
+
+func (this *valkeySilenceStore) Episodes(ctx context.Context) (map[string]silenceEpisode, error) {
+	reported, err := this.client.Do(ctx, this.client.B().Hgetall().Key(silenceReportedKey).Build()).AsStrMap()
+	if err != nil {
+		return nil, err
+	}
+	resumed, err := this.client.Do(ctx, this.client.B().Hgetall().Key(silenceResumedKey).Build()).AsStrMap()
+	if err != nil {
+		return nil, err
+	}
+	result := map[string]silenceEpisode{}
+	// a value this service did not write is skipped, as if the field were missing
+	for deviceId, raw := range reported {
+		if ms, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			episode := result[deviceId]
+			episode.reported, episode.hasReported = time.UnixMilli(ms).UTC(), true
+			result[deviceId] = episode
+		}
+	}
+	for deviceId, raw := range resumed {
+		if ms, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			episode := result[deviceId]
+			episode.resumed, episode.hasResumed = time.UnixMilli(ms).UTC(), true
+			result[deviceId] = episode
+		}
+	}
+	return result, nil
 }
 
 func (this *valkeySilenceStore) Forget(ctx context.Context, keep map[silencePair]bool) error {
@@ -166,7 +202,7 @@ func (this *valkeySilenceStore) Forget(ctx context.Context, keep map[silencePair
 	for _, hash := range []struct {
 		key  string
 		kept func(string) bool
-	}{{silencePartitionKey, keepMember}, {silenceReportedKey, keepDevice}} {
+	}{{silencePartitionKey, keepMember}, {silenceReportedKey, keepDevice}, {silenceResumedKey, keepDevice}} {
 		fields, err := this.client.Do(ctx, this.client.B().Hkeys().Key(hash.key).Build()).AsStrSlice()
 		if err != nil {
 			return err

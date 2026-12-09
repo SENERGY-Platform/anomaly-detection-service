@@ -124,6 +124,24 @@ func TestValkeySilenceStore(t *testing.T) {
 	}
 	claim(a.DeviceId, ms(t0.Add(time.Hour)), true)
 
+	expectEpisodes := func(expected map[string]silenceEpisode) {
+		t.Helper()
+		actual, err := store.Episodes(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(actual, expected) {
+			t.Errorf("unexpected episodes\ne=%v\na=%v", expected, actual)
+		}
+	}
+	if err = store.Resume(ctx, b.DeviceId, t0.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	expectEpisodes(map[string]silenceEpisode{
+		a.DeviceId: {reported: ms(t0.Add(time.Hour)), hasReported: true},
+		b.DeviceId: {reported: ms(t0), hasReported: true, resumed: ms(t0.Add(2 * time.Hour)), hasResumed: true},
+	})
+
 	// a device keeps its marker while one of its pairs is kept
 	if err = store.Forget(ctx, map[silencePair]bool{a2: true, c: true}); err != nil {
 		t.Fatal(err)
@@ -141,6 +159,10 @@ func TestValkeySilenceStore(t *testing.T) {
 	if records[b].hasPartition {
 		t.Error("expected the partition of a forgotten pair to be gone")
 	}
+	expectEpisodes(map[string]silenceEpisode{
+		a.DeviceId: {reported: ms(t0.Add(time.Hour)), hasReported: true},
+		b.DeviceId: {reported: ms(t0), hasReported: true},
+	})
 
 	// nothing left to forget, and nothing to init, are no errors
 	if err = store.Forget(ctx, nil); err != nil {

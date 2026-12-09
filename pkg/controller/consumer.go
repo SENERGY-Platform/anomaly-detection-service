@@ -32,6 +32,9 @@ func (this *Controller) updateConsumer(serviceIds []string) error {
 		topics = append(topics, model.ServiceIdToTopic(serviceId))
 	}
 	sort.Strings(topics)
+	if this.silence != nil {
+		this.silence.keepTopics(topics)
+	}
 	return this.consumer.UpdateTopics(topics)
 }
 
@@ -43,6 +46,9 @@ type consumerEnvelope struct {
 }
 
 func (this *Controller) HandleConsumerMessage(msg model.ConsumerMessage) (err error) {
+	if this.silence != nil {
+		this.silence.consumed(msg.Topic, msg.Partition, msg.Offset, msg.HighWaterMark)
+	}
 	envelope := consumerEnvelope{}
 	err = json.Unmarshal(msg.Message, &envelope)
 	if err != nil {

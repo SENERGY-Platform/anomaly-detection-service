@@ -45,8 +45,9 @@ duration, for example `2h` or `90m`.
   the description `No value received since <time> UTC.` The episode and the stored service are
   those of the silent service with the oldest last receipt, so services that stop together raise
   one report. A service falling silent while another one already is belongs to the same episode.
-  When the oldest one sends again, a remaining silence is a new episode and is reported. There is
-  no recovery notification.
+  When the oldest one sends again, the device is back: services still silent count from that sweep
+  on and are reported only if they stay silent for the max age, as a new episode. There is no
+  recovery notification.
 - **Exclusion.** `silence_anom` in `anomaly-detector/exclude` switches the check off as well.
 
 ### When the clock starts
@@ -59,8 +60,9 @@ A device that stops being watched is forgotten and starts afresh if it is watche
 
 Valkey holds, per device and service, the last receipt (sorted set `silence_last_receipt`, unix
 milliseconds) and the Kafka partition its values arrive on (hash `silence_partition`), and per
-device the episode already reported (hash `silence_reported`). A restart therefore neither hides
-an ongoing silence nor reports a reported one again.
+device the episode already reported (hash `silence_reported`) and when it ended (hash
+`silence_resumed`). A restart therefore neither hides an ongoing silence nor reports a reported
+one again.
 
 After a restart, values received while the service was down may still wait in Kafka. A service is
 therefore only reported once a message received after its deadline has been consumed from its own
@@ -71,10 +73,16 @@ cause false reports.
 
 ### Stalled consumption
 
-While the newest message consumed on any partition is older than the max age, nothing is reported
-and a warning `consumption has stalled, silence not reported` is logged per sweep. A broker outage
-or a hanging rebalance would otherwise make every watched device look silent at once. This also
-holds right after a start until the first message has been consumed.
+Every consumed message carries the high-water mark of its partition, so the service knows whether
+messages were left behind it. While a partition had messages left and no new offset has been
+consumed for the max age, nothing is reported and a warning `consumption has stalled, silence not
+reported` is logged per sweep. A consumer stuck in a backlog would otherwise make every watched
+device look silent at once.
+
+Without messages left, no messages mean the devices are quiet, and they are reported: an ingest
+that stops for all of them is the main case the check exists for. A broker outage counts the same
+way. A stall that begins while the consumer is caught up, such as a hanging rebalance, is not seen,
+because no message reports the messages that pile up afterwards.
 
 ### Known limits
 
@@ -83,6 +91,10 @@ holds right after a start until the first message has been consumed.
 - **Device-selection lists at most 1000 devices per query.** Devices beyond that are not selected
   and not watched. When the listing shifts and they are selected later, their clocks start only
   then, which delays a report.
+- **More than one replica.** Each replica sees the partitions assigned to it only. For a device on
+  another replica's partition the backlog guard falls back to the uptime rule, and the stall guard
+  does not see that partition's lag. The reported marker in Valkey still keeps both replicas from
+  reporting the same episode twice.
 
 ### Configuration
 

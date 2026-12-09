@@ -41,11 +41,12 @@ type memorySilenceStore struct {
 	receipts   map[silencePair]int64
 	partitions map[silencePair]int
 	reported   map[string]int64
+	resumed    map[string]int64
 	err        error
 }
 
 func newMemorySilenceStore() *memorySilenceStore {
-	return &memorySilenceStore{receipts: map[silencePair]int64{}, partitions: map[silencePair]int{}, reported: map[string]int64{}}
+	return &memorySilenceStore{receipts: map[silencePair]int64{}, partitions: map[silencePair]int{}, reported: map[string]int64{}, resumed: map[string]int64{}}
 }
 
 func (this *memorySilenceStore) Seen(_ context.Context, pair silencePair, t time.Time) error {
@@ -120,6 +121,36 @@ func (this *memorySilenceStore) Unclaim(_ context.Context, deviceId string, sinc
 	return nil
 }
 
+func (this *memorySilenceStore) Resume(_ context.Context, deviceId string, t time.Time) error {
+	this.mux.Lock()
+	defer this.mux.Unlock()
+	if this.err != nil {
+		return this.err
+	}
+	this.resumed[deviceId] = t.UnixMilli()
+	return nil
+}
+
+func (this *memorySilenceStore) Episodes(_ context.Context) (map[string]silenceEpisode, error) {
+	this.mux.Lock()
+	defer this.mux.Unlock()
+	if this.err != nil {
+		return nil, this.err
+	}
+	result := map[string]silenceEpisode{}
+	for deviceId, ms := range this.reported {
+		episode := result[deviceId]
+		episode.reported, episode.hasReported = time.UnixMilli(ms).UTC(), true
+		result[deviceId] = episode
+	}
+	for deviceId, ms := range this.resumed {
+		episode := result[deviceId]
+		episode.resumed, episode.hasResumed = time.UnixMilli(ms).UTC(), true
+		result[deviceId] = episode
+	}
+	return result, nil
+}
+
 func (this *memorySilenceStore) Forget(_ context.Context, keep map[silencePair]bool) error {
 	this.mux.Lock()
 	defer this.mux.Unlock()
@@ -136,6 +167,11 @@ func (this *memorySilenceStore) Forget(_ context.Context, keep map[silencePair]b
 	for deviceId := range this.reported {
 		if !devices[deviceId] {
 			delete(this.reported, deviceId)
+		}
+	}
+	for deviceId := range this.resumed {
+		if !devices[deviceId] {
+			delete(this.resumed, deviceId)
 		}
 	}
 	return nil
@@ -496,27 +532,31 @@ func TestSilenceAcrossRestart(t *testing.T) {
 
 // A consumer that has stopped would make every watched device look silent at once.
 func TestSilenceStalledConsumer(t *testing.T) {
-	t.Run("nothing is reported before anything was consumed", func(t *testing.T) {
+	t.Run("without messages left, no messages mean the devices are quiet and are reported", func(t *testing.T) {
 		clock := &testClock{now: silenceStart}
 		watch, recorder := newTestSilenceWatch(newMemorySilenceStore(), clock)
 		watch.setTargets(map[silencePair]time.Duration{pairA: time.Hour, pairB: time.Hour})
+		watch.consumed(topicS1, 0, 41, 42)
 		clock.Advance(3 * time.Hour)
 		watch.sweep()
-		expectReports(t, recorder)
+		expectReports(t, recorder, silenceReport{pair: pairA, since: silenceStart}, silenceReport{pair: pairB, since: silenceStart})
 	})
 
-	t.Run("nothing is reported while consumption stalls, and silence is reported once it resumes", func(t *testing.T) {
+	t.Run("nothing is reported while messages are left and none are consumed, and silence is reported once they are", func(t *testing.T) {
 		clock := &testClock{now: silenceStart}
 		watch, recorder := newTestSilenceWatch(newMemorySilenceStore(), clock)
 		watch.setTargets(map[silencePair]time.Duration{pairA: time.Hour, pairB: time.Hour})
-		liveSweep(watch, clock)
+		watch.consumed(topicS1, 0, 10, 20)
 		clock.Advance(30 * time.Minute)
-		liveSweep(watch, clock)
-		// the last consumed message is now older than the max age
-		clock.Advance(61 * time.Minute)
+		watch.consumed(topicS1, 0, 11, 20)
+		// a retried message is no progress
+		clock.Advance(50 * time.Minute)
+		watch.consumed(topicS1, 0, 11, 20)
+		clock.Advance(11 * time.Minute)
 		watch.sweep()
 		expectReports(t, recorder)
-		liveSweep(watch, clock)
+		watch.consumed(topicS1, 0, 12, 20)
+		watch.sweep()
 		expectReports(t, recorder, silenceReport{pair: pairA, since: silenceStart}, silenceReport{pair: pairB, since: silenceStart})
 	})
 
@@ -525,10 +565,33 @@ func TestSilenceStalledConsumer(t *testing.T) {
 		watch, recorder := newTestSilenceWatch(newMemorySilenceStore(), clock)
 		watch.setTargets(map[silencePair]time.Duration{pairA: time.Hour, pairB: 3 * time.Hour})
 		clock.Advance(2 * time.Hour)
-		liveSweep(watch, clock)
+		watch.consumed(topicS1, 0, 10, 20)
 		clock.Advance(2 * time.Hour)
 		watch.sweep()
-		expectReports(t, recorder, silenceReport{pair: pairA, since: silenceStart}, silenceReport{pair: pairB, since: silenceStart})
+		// two hours without progress stall the one hour device only
+		expectReports(t, recorder, silenceReport{pair: pairB, since: silenceStart})
+	})
+
+	t.Run("an unknown high-water mark is no lag", func(t *testing.T) {
+		clock := &testClock{now: silenceStart}
+		watch, recorder := newTestSilenceWatch(newMemorySilenceStore(), clock)
+		watch.setTargets(map[silencePair]time.Duration{pairA: time.Hour})
+		watch.consumed(topicS1, 0, 10, 0)
+		clock.Advance(2 * time.Hour)
+		watch.sweep()
+		expectReports(t, recorder, silenceReport{pair: pairA, since: silenceStart})
+	})
+
+	t.Run("messages left on a topic no longer consumed are no stall", func(t *testing.T) {
+		clock := &testClock{now: silenceStart}
+		watch, recorder := newTestSilenceWatch(newMemorySilenceStore(), clock)
+		watch.setTargets(map[silencePair]time.Duration{pairA: time.Hour})
+		watch.consumed("gone", 0, 10, 20)
+		watch.consumed(topicS1, 0, 10, 11)
+		watch.keepTopics([]string{topicS1})
+		clock.Advance(2 * time.Hour)
+		watch.sweep()
+		expectReports(t, recorder, silenceReport{pair: pairA, since: silenceStart})
 	})
 }
 
@@ -564,9 +627,28 @@ func TestSilencePerDevice(t *testing.T) {
 		expectReports(t, recorder, silenceReport{pair: first, since: silenceStart})
 	})
 
-	t.Run("when the oldest one resumes, the remaining silence is a new episode", func(t *testing.T) {
+	t.Run("a service a little behind when the device comes back is no new episode", func(t *testing.T) {
 		clock := &testClock{now: silenceStart}
 		watch, recorder := newTestSilenceWatch(newMemorySilenceStore(), clock)
+		watch.setTargets(targets)
+		clock.Advance(10 * time.Minute)
+		watch.observe(model.ServiceIdToTopic(second.ServiceId), 0, second, clock.Now(), true)
+		clock.Advance(2 * time.Hour)
+		liveSweep(watch, clock)
+		watch.observe(model.ServiceIdToTopic(first.ServiceId), 0, first, clock.Now(), true)
+		liveSweep(watch, clock)
+		clock.Advance(5 * time.Minute)
+		liveSweep(watch, clock)
+		watch.observe(model.ServiceIdToTopic(second.ServiceId), 0, second, clock.Now(), true)
+		clock.Advance(5 * time.Minute)
+		liveSweep(watch, clock)
+		expectReports(t, recorder, silenceReport{pair: first, since: silenceStart})
+	})
+
+	t.Run("a service still silent the max age after the device came back is reported", func(t *testing.T) {
+		clock := &testClock{now: silenceStart}
+		store := newMemorySilenceStore()
+		watch, recorder := newTestSilenceWatch(store, clock)
 		watch.setTargets(targets)
 		clock.Advance(10 * time.Minute)
 		watch.observe(model.ServiceIdToTopic(second.ServiceId), 0, second, clock.Now(), true)
@@ -575,7 +657,22 @@ func TestSilencePerDevice(t *testing.T) {
 		liveSweep(watch, clock)
 		watch.observe(model.ServiceIdToTopic(first.ServiceId), 0, first, clock.Now(), true)
 		liveSweep(watch, clock)
-		expectReports(t, recorder, silenceReport{pair: first, since: silenceStart}, silenceReport{pair: second, since: secondSince})
+		back := clock.Now()
+		// a restart keeps when the device came back
+		watch, recorder2 := newTestSilenceWatch(store, clock)
+		watch.setTargets(targets)
+		for clock.Now().Before(back.Add(time.Hour)) {
+			clock.Advance(5 * time.Minute)
+			watch.observe(model.ServiceIdToTopic(first.ServiceId), 0, first, clock.Now(), true)
+			liveSweep(watch, clock)
+		}
+		expectReports(t, recorder, silenceReport{pair: first, since: silenceStart})
+		expectReports(t, recorder2)
+		clock.Advance(5 * time.Minute)
+		watch.observe(model.ServiceIdToTopic(first.ServiceId), 0, first, clock.Now(), true)
+		liveSweep(watch, clock)
+		liveSweep(watch, clock)
+		expectReports(t, recorder2, silenceReport{pair: second, since: secondSince})
 	})
 }
 
@@ -726,6 +823,11 @@ func TestHandleConsumerMessageUpdatesSilence(t *testing.T) {
 	})
 	if receipt, _ := store.receipt(pair); !receipt.Equal(silenceStart.Add(150 * time.Minute)) {
 		t.Errorf("expected the message time as receipt, got %v", receipt)
+	}
+	// even a message that cannot be read shows the progress of the consumer
+	_ = ctrl.HandleConsumerMessage(model.ConsumerMessage{Topic: "s", Partition: 2, Offset: 5, HighWaterMark: 9, Message: []byte(`not json`)})
+	if lagging, lastProgress := watch.consumption(); lagging != 1 || !lastProgress.Equal(clock.Now()) {
+		t.Errorf("expected 1 lagging partition and progress now, got %v %v", lagging, lastProgress)
 	}
 }
 
