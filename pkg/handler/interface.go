@@ -45,9 +45,12 @@ type NewerValuesOnly interface {
 }
 
 type Context struct {
-	DeviceId  string
-	ServiceId string
-	Store     Store
+	// HandlerName is the registered name. Handlers of one kind run for the same device and
+	// service under different names, so state they keep belongs under this name.
+	HandlerName string
+	DeviceId    string
+	ServiceId   string
+	Store       Store
 	// Time is when the platform received the newest value, not when the device measured it
 	Time time.Time
 }

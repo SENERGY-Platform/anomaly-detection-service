@@ -117,7 +117,7 @@ func (this BigJumpHandler) Handle(context Context, values []interface{}) (anomal
 	value := castValues[len(castValues)-1]
 	now := float64(context.Time.UnixMilli()) / 1000
 
-	stateKey := context.PrepareKey("big_jump", "state")
+	stateKey := context.PrepareKey(context.HandlerName, "state")
 	state := bigJumpState{}
 	exists, err := context.Store.Get(stateKey, &state)
 	if err != nil {
@@ -181,7 +181,7 @@ func windowCloses(state bigJumpState, now float64, value float64, tolerance floa
 // learnWindow stores the mean power of a closed window, forgets the windows outside the horizon,
 // and returns the power limit and the number of windows it rests on
 func learnWindow(context Context, end float64, power float64) (powerLimit float64, windows int, err error) {
-	key := context.PrepareKey("big_jump", "windows")
+	key := context.PrepareKey(context.HandlerName, "windows")
 	known := []bigJumpWindow{}
 	_, err = context.Store.Get(key, &known)
 	if err != nil {

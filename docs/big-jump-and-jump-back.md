@@ -99,10 +99,13 @@ calibrated on real data.
 
 ### State
 
-Per device and service, the handler store keeps `handlerstore_big_jump_<device>_<service>_state`,
-read and written for every message, and `…_windows`, read and written when a window closes. If
-the state is lost, the meter goes through the learning phase again. The keys `…_mean`,
-`…_stddev` and `…_num_datepoints` belong to the earlier test and are no longer read.
+Per handler, device and service, the handler store keeps
+`handlerstore_<handler>_<device>_<service>_state`, read and written for every message, and
+`…_windows`, read and written when a window closes. The handler name is part of the key because
+the consumption and the feed-in handler read different registers of the same service. If the
+state is lost, the meter goes through the learning phase again. Keys starting with
+`handlerstore_big_jump_<device>` were shared by all big_jump handlers and are no longer read,
+nor are `…_mean`, `…_stddev` and `…_num_datepoints` of the earlier test.
 
 ### Known limits
 

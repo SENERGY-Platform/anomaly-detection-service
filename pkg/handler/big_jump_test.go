@@ -250,3 +250,35 @@ func TestBigJumpHandler_ForgetsWindowsOlderThanSevenDays(t *testing.T) {
 		t.Errorf("20 Wh in 60 s not reported as big jump, the 2000 W day is still learned")
 	}
 }
+
+// A bidirectional meter is read by the consumption and the feed-in handler, one register each,
+// for the same device and service. A feed-in handler added to a meter whose consumption is
+// already learned must not see the other register as its previous reading, nor the reverse.
+func TestBigJumpHandler_HandlersOfOneServiceKeepTheirOwnState(t *testing.T) {
+	store := &jsonStore{}
+	handler := BigJumpHandler{}
+	consumption, feedIn := 536.35, 715334.1
+	at := testStart
+	for i := 0; i < 3000; i++ {
+		at = at.Add(time.Minute)
+		consumption = math.Round((consumption+0.01)*1000) / 1000
+		feedIn = math.Round((feedIn+0.05)*1000) / 1000
+		registers := []struct {
+			handler string
+			value   float64
+		}{{"consumption", consumption}, {"feed-in", feedIn}}
+		if i < 2000 {
+			registers = registers[:1]
+		}
+		for _, register := range registers {
+			context := Context{HandlerName: register.handler, DeviceId: "test-device", ServiceId: "test-service", Store: store, Time: at}
+			anomaly, _, err := handler.Handle(context, []interface{}{register.value, register.value})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if anomaly {
+				t.Fatalf("%v reported a big jump at %v", register.handler, at)
+			}
+		}
+	}
+}

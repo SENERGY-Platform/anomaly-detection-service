@@ -105,10 +105,11 @@ func (this *HandlerInfo) detect(deviceId string, serviceId string, value interfa
 		return false, "", nil
 	}
 	anomaly, desc, err = this.callHandler(Context{
-		DeviceId:  deviceId,
-		ServiceId: serviceId,
-		Store:     &Store{ValKeyClient: this.valKeyClient},
-		Time:      timestamp,
+		HandlerName: this.handler.Name,
+		DeviceId:    deviceId,
+		ServiceId:   serviceId,
+		Store:       &Store{ValKeyClient: this.valKeyClient},
+		Time:        timestamp,
 	}, list)
 	if err != nil {
 		return false, "", errors.Join(fmt.Errorf("unable to handle"), err, model.ErrWillBeIgnored)
