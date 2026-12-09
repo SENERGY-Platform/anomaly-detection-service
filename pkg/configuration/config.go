@@ -17,6 +17,7 @@
 package configuration
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
 	"time"
@@ -54,6 +55,7 @@ type Config struct {
 	ApiPort                              string       `json:"api_port" env_var:"API_PORT"`
 	PermissionsV2Url                     string       `json:"permissions_v2_url" env_var:"PERMISSIONS_V2_URL"`
 	ApiAccessLog                         bool         `json:"api_access_log" env_var:"API_ACCESS_LOG"`
+	SilenceSweepInterval                 string       `json:"silence_sweep_interval" env_var:"SILENCE_SWEEP_INTERVAL"`
 
 	LogLevel string       `json:"log_level"`
 	logger   *slog.Logger `json:"-"`
@@ -76,6 +78,25 @@ func listParser(_ reflect.Type, val string, _ []string, kwParams map[string]stri
 		sep = ","
 	}
 	return strings.Split(val, sep), nil
+}
+
+// DefaultSilenceSweepInterval applies when SilenceSweepInterval is empty.
+const DefaultSilenceSweepInterval = 5 * time.Minute
+
+// GetSilenceSweepInterval parses SilenceSweepInterval. A value that is set but not a positive
+// duration is an error, so a typo fails at startup instead of silently changing the interval.
+func (this *Config) GetSilenceSweepInterval() (time.Duration, error) {
+	if strings.TrimSpace(this.SilenceSweepInterval) == "" {
+		return DefaultSilenceSweepInterval, nil
+	}
+	interval, err := time.ParseDuration(strings.TrimSpace(this.SilenceSweepInterval))
+	if err != nil {
+		return 0, fmt.Errorf("invalid silence_sweep_interval %q: %w", this.SilenceSweepInterval, err)
+	}
+	if interval <= 0 {
+		return 0, fmt.Errorf("invalid silence_sweep_interval %q: must be positive", this.SilenceSweepInterval)
+	}
+	return interval, nil
 }
 
 func (this *Config) GetLogger() *slog.Logger {

@@ -27,6 +27,7 @@
     "api_port": "8080",
     "permissions_v2_url": "http://permv2.permissions:8080",
     "api_access_log": true,
+    "silence_sweep_interval": "5m",
 
     "log_level": "info"
 }

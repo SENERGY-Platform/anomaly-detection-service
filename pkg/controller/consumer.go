@@ -51,17 +51,23 @@ func (this *Controller) HandleConsumerMessage(msg model.ConsumerMessage) (err er
 		err = errors.Join(err, model.ErrWillBeIgnored)
 		return err
 	}
-	if len(envelope.Correction) > 0 {
+	timestamp := msg.Timestamp
+	//no usable timestamp: the zero time, the unix epoch or before
+	if timestamp.Unix() <= 0 {
+		timestamp = time.Now()
+	}
+	isCorrection := len(envelope.Correction) > 0
+	if this.silence != nil {
+		// a correction rewrites an earlier value, the device has not sent anything new
+		this.silence.observe(msg.Topic, silencePair{DeviceId: envelope.DeviceId, ServiceId: envelope.ServiceId}, timestamp, !isCorrection)
+	}
+	if isCorrection {
 		this.config.GetLogger().Debug("skipping correction, models do not take corrections", "device_id", envelope.DeviceId, "service_id", envelope.ServiceId)
 		return nil
 	}
 	eventWithTimestamp := model.EventMessageWithTimestamp{
 		EventMessage: envelope.EventMessage,
-		Timestamp:    msg.Timestamp,
-	}
-	//no usable timestamp: the zero time, the unix epoch or before
-	if eventWithTimestamp.Timestamp.Unix() <= 0 {
-		eventWithTimestamp.Timestamp = time.Now()
+		Timestamp:    timestamp,
 	}
 	return this.Send(eventWithTimestamp)
 }

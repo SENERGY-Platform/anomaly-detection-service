@@ -24,6 +24,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 var mongoEnvVars = []string{
@@ -143,5 +144,50 @@ func TestMongoPasswordNotPrinted(t *testing.T) {
 		if strings.Contains(out, password) {
 			t.Errorf("%v: password leaked: %v", name, out)
 		}
+	}
+}
+
+func TestGetSilenceSweepInterval(t *testing.T) {
+	tests := []struct {
+		value    string
+		expected time.Duration
+		err      bool
+	}{
+		{value: "", expected: DefaultSilenceSweepInterval},
+		{value: "  ", expected: DefaultSilenceSweepInterval},
+		{value: "5m", expected: 5 * time.Minute},
+		{value: " 90s ", expected: 90 * time.Second},
+		{value: "0s", err: true},
+		{value: "-1m", err: true},
+		{value: "5", err: true},
+		{value: "five minutes", err: true},
+	}
+	for _, test := range tests {
+		t.Run(fmt.Sprintf("%q", test.value), func(t *testing.T) {
+			conf := Config{SilenceSweepInterval: test.value}
+			actual, err := conf.GetSilenceSweepInterval()
+			if test.err {
+				if err == nil {
+					t.Errorf("expected an error, got %v", actual)
+				}
+				return
+			}
+			if err != nil || actual != test.expected {
+				t.Errorf("expected %v, got %v err=%v", test.expected, actual, err)
+			}
+		})
+	}
+}
+
+func TestLoadSilenceSweepIntervalDefault(t *testing.T) {
+	t.Setenv("SILENCE_SWEEP_INTERVAL", "")
+	os.Unsetenv("SILENCE_SWEEP_INTERVAL")
+	conf, err := Load("../../config.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	interval, err := conf.GetSilenceSweepInterval()
+	if err != nil || interval != 5*time.Minute {
+		t.Errorf("expected 5m, got %v err=%v", interval, err)
 	}
 }

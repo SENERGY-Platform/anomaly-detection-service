@@ -55,6 +55,7 @@ type Controller struct {
 	marshaller       *marshaller.Marshaller
 	debounce         *Debounce
 	consumer         *consumer.ManagedKafkaConsumer
+	silence          *silenceWatch
 }
 
 func StartController(ctx context.Context, wg *sync.WaitGroup, config configuration.Config, register *handler.Register) (controller *Controller, err error) {
@@ -104,6 +105,16 @@ func StartController(ctx context.Context, wg *sync.WaitGroup, config configurati
 		}),
 	}
 
+	silenceSweepInterval, err := config.GetSilenceSweepInterval()
+	if err != nil {
+		config.GetLogger().Error("invalid silence sweep interval", "error", err)
+		return controller, err
+	}
+	reactor := &HandlerInfo{config: config, deviceRepoClient: repoClient, anomalyStore: anomalyStore}
+	controller.silence = newSilenceWatch(&valkeySilenceStore{client: valkeyClient}, func(pair silencePair, since time.Time, now time.Time) error {
+		return reactor.reactToAnomaly(SilenceDetectorName, silenceDisplayName, pair.DeviceId, pair.ServiceId, silenceDescription(since), now.Unix())
+	}, time.Now, config.GetLogger())
+
 	controller.consumer.SetOutputCallback(controller.HandleConsumerMessage)
 
 	for _, h := range register.List() {
@@ -121,6 +132,8 @@ func StartController(ctx context.Context, wg *sync.WaitGroup, config configurati
 		config.GetLogger().Error("unable to updateConsumer", "error", err)
 		return controller, err
 	}
+
+	controller.silence.run(ctx, wg, silenceSweepInterval)
 
 	err = invalidator.StartCacheInvalidatorAll(ctx, kafka.Config{
 		KafkaUrl:    config.KafkaUrl,
@@ -186,6 +199,7 @@ func (this *Controller) LoadRegister(register *handler.Register) (serviceIds []s
 		register = handler.Registry
 	}
 	this.handler = []HandlerInfo{}
+	consumed := []deviceselectionmodel.Selectable{}
 
 	protocols := map[string]models.Protocol{}
 	protocolList, err, _ := this.deviceRepoClient.ListProtocols(InternalAdminToken, 9999, 0, "name.asc")
@@ -203,6 +217,7 @@ func (this *Controller) LoadRegister(register *handler.Register) (serviceIds []s
 			return nil, err
 		}
 		this.config.GetLogger().Debug("found selectables", "handler", h.Name, "count", len(selectables))
+		consumed = mergeSelectables(consumed, selectables)
 		match := []deviceselectionmodel.Selectable{}
 		for _, selectable := range selectables {
 			if selectable.Device != nil && this.hasAnomalyDetectorAttribute(selectable.Device) {
@@ -225,6 +240,9 @@ func (this *Controller) LoadRegister(register *handler.Register) (serviceIds []s
 			return nil, err
 		}
 		this.handler = append(this.handler, entry)
+	}
+	if this.silence != nil {
+		this.silence.setTargets(this.silenceTargets(consumed))
 	}
 	return serviceIds, nil
 }
