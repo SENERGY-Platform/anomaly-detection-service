@@ -79,6 +79,18 @@ every message then failed with `no output path found for criteria` because its v
 carry all aspects at once. A registration that selects devices but never fires logs that warning
 per message, which tells it apart from one that selects nothing.
 
+## Preferring one of several matching variables
+
+```go
+Registry.RegisterWithPreferredAspects(name, displayName, functionId, aspects, preferAspects, characteristicId, bufferSize, handler)
+```
+
+sets `Entry.PreferAspects`. Selection ignores it. When a service has several variables matching
+the aspects, `outputPaths` first asks the marshaller for the aspects plus all preferred ones (an
+AND) and falls back to the aspects alone if that finds nothing. Without the preference the
+marshaller returns the first match in declaration order, which for an inverter carrying
+Generation on a daily counter and on a total is the daily counter.
+
 ## Aspect nodes come from the device-repository, not from the ids
 
 `Controller.getAspectNodes` resolves the registered aspect ids to `models.AspectNode`. The nodes

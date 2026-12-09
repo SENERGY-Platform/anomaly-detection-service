@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/SENERGY-Platform/anomaly-detection-service/pkg/model"
 	"github.com/SENERGY-Platform/device-selection/v2/pkg/model/devicemodel"
@@ -46,13 +47,13 @@ func (this *HandlerInfo) outputPath(service devicemodel.Service) (string, error)
 	var paths []string
 	if this.handler.MatchAnyAspect && len(this.aspectNodes) > 1 {
 		for _, node := range this.aspectNodes {
-			paths = this.marshaller.GetOutputPaths(service, this.handler.Function, []models.AspectNode{node})
+			paths = this.outputPaths(service, []models.AspectNode{node})
 			if len(paths) > 0 {
 				break
 			}
 		}
 	} else {
-		paths = this.marshaller.GetOutputPaths(service, this.handler.Function, this.aspectNodes)
+		paths = this.outputPaths(service, this.aspectNodes)
 	}
 	if len(paths) > 1 {
 		this.config.GetLogger().Warn("only first path found by FunctionId and AspectNodes is used for Unmarshal", "service_id", service.Id, "paths", paths)
@@ -61,4 +62,17 @@ func (this *HandlerInfo) outputPath(service devicemodel.Service) (string, error)
 		return "", errors.New("no output path found for criteria")
 	}
 	return paths[0], nil
+}
+
+// outputPaths asks the marshaller for the paths matching the nodes, first narrowed to variables
+// that also carry the preferred aspects. The narrowed query is an AND, so it can only drop paths,
+// and the unnarrowed query keeps the result of an entry without a preference unchanged.
+func (this *HandlerInfo) outputPaths(service devicemodel.Service, nodes []models.AspectNode) []string {
+	if len(this.preferNodes) > 0 {
+		narrowed := append(slices.Clone(nodes), this.preferNodes...)
+		if paths := this.marshaller.GetOutputPaths(service, this.handler.Function, narrowed); len(paths) > 0 {
+			return paths
+		}
+	}
+	return this.marshaller.GetOutputPaths(service, this.handler.Function, nodes)
 }

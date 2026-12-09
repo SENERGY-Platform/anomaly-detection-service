@@ -37,6 +37,7 @@ type HandlerInfo struct {
 	match            []deviceselectionmodel.Selectable
 	protocols        map[string]models.Protocol
 	aspectNodes      []models.AspectNode
+	preferNodes      []models.AspectNode
 	marshaller       *marshaller.Marshaller
 	valKeyClient     valkey.Client
 	deviceRepoClient client.Interface

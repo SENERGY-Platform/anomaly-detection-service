@@ -35,6 +35,9 @@ type Entry struct {
 	// MatchAnyAspect makes Aspects a choice instead of an AND set: a device matching through
 	// any one of them is selected, and one matching through several is still handled once.
 	MatchAnyAspect bool
+	// PreferAspects only decides between several matching variables of one service: one that
+	// also carries all of these aspects is read. It does not change which devices are selected.
+	PreferAspects  []string
 	Characteristic string
 	BufferSize     int
 	Handler        Handler
@@ -130,6 +133,25 @@ func (this *Register) RegisterWithAnyAspect(name string, displayName string, fun
 		Function:       function,
 		Aspects:        aspects,
 		MatchAnyAspect: true,
+		Characteristic: characteristic,
+		BufferSize:     bufferSize,
+		Handler:        handler,
+	}
+}
+
+// RegisterWithPreferredAspects stores the Handler like RegisterWithAspects. When a service has
+// several variables matching the aspects, one that also carries all preferAspects is read, and
+// otherwise the first match as before.
+func (this *Register) RegisterWithPreferredAspects(name string, displayName string, function string, aspects []string, preferAspects []string, characteristic string, bufferSize int, handler Handler) {
+	if bufferSize == 0 {
+		return
+	}
+	this.entries[name] = Entry{
+		Name:           name,
+		DisplayName:    displayName,
+		Function:       function,
+		Aspects:        aspects,
+		PreferAspects:  preferAspects,
 		Characteristic: characteristic,
 		BufferSize:     bufferSize,
 		Handler:        handler,
