@@ -82,14 +82,16 @@ per message, which tells it apart from one that selects nothing.
 ## Preferring one of several matching variables
 
 ```go
-Registry.RegisterWithPreferredAspects(name, displayName, functionId, aspects, preferAspects, characteristicId, bufferSize, handler)
+Registry.RegisterWithPreferredAspects(name, displayName, functionId, aspects, preferAspects, avoidAspects, characteristicId, bufferSize, handler)
 ```
 
-sets `Entry.PreferAspects`. Selection ignores it. When a service has several variables matching
-the aspects, `outputPaths` first asks the marshaller for the aspects plus all preferred ones (an
-AND) and falls back to the aspects alone if that finds nothing. Without the preference the
-marshaller returns the first match in declaration order, which for an inverter carrying
-Generation on a daily counter and on a total is the daily counter.
+sets `Entry.PreferAspects` and `Entry.AvoidAspects`. Selection ignores both. When a service has
+several variables matching the aspects, `outputPaths` first asks the marshaller for the aspects
+plus all preferred ones (an AND) and falls back to the aspects alone if that finds nothing.
+Paths of variables that carry an avoided aspect are dropped from both answers, so a service whose
+only match carries one is not handled, and each of its messages logs `no output path found for
+criteria`. Without these the marshaller returns the first match in declaration order, which for
+an inverter carrying Generation on a daily counter and on a total is the daily counter.
 
 ## Aspect nodes come from the device-repository, not from the ids
 

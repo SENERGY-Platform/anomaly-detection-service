@@ -150,6 +150,21 @@ func TestOutputPathFeedIn(t *testing.T) {
 		// An inverter lists a daily counter before the total, both with Generation. The daily
 		// counter resets at midnight, which jump_back would report every night.
 		{
+			name: "daily counter only",
+			service: energyService("s",
+				energyLeaf{name: "production_today", aspects: []string{aspectElectricity, aspectToday, aspectGeneration}}),
+			expectedConsumption: "meter.production_today",
+			expectedGeneration:  "",
+		},
+		{
+			name: "daily counter declared before a counter without Total",
+			service: energyService("s",
+				energyLeaf{name: "production_today", aspects: []string{aspectElectricity, aspectToday, aspectGeneration}},
+				energyLeaf{name: "obis_2_8_0", aspects: []string{aspectElectricity, aspectGeneration}}),
+			expectedConsumption: "meter.production_today",
+			expectedGeneration:  "meter.obis_2_8_0",
+		},
+		{
 			name: "daily counter declared before the total",
 			service: energyService("s",
 				energyLeaf{name: "production_today", aspects: []string{aspectElectricity, aspectToday, aspectGeneration}},
@@ -208,6 +223,9 @@ func TestFeedInRegistrations(t *testing.T) {
 		}
 		if len(entry.PreferAspects) != 1 || entry.PreferAspects[0] != aspectTotal {
 			t.Errorf("%v: expected Total as the preferred aspect, got %#v", name, entry.PreferAspects)
+		}
+		if len(entry.AvoidAspects) != 1 || entry.AvoidAspects[0] != aspectToday {
+			t.Errorf("%v: expected Today as the avoided aspect, got %#v", name, entry.AvoidAspects)
 		}
 		if entry.Function != getEnergy {
 			t.Errorf("%v: unexpected function %v", name, entry.Function)

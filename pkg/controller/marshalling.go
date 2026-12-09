@@ -66,13 +66,26 @@ func (this *HandlerInfo) outputPath(service devicemodel.Service) (string, error)
 
 // outputPaths asks the marshaller for the paths matching the nodes, first narrowed to variables
 // that also carry the preferred aspects. The narrowed query is an AND, so it can only drop paths,
-// and the unnarrowed query keeps the result of an entry without a preference unchanged.
+// and the unnarrowed query keeps the result of an entry without a preference unchanged. Paths of
+// variables carrying an avoided aspect are dropped from both.
 func (this *HandlerInfo) outputPaths(service devicemodel.Service, nodes []models.AspectNode) []string {
 	if len(this.preferNodes) > 0 {
 		narrowed := append(slices.Clone(nodes), this.preferNodes...)
-		if paths := this.marshaller.GetOutputPaths(service, this.handler.Function, narrowed); len(paths) > 0 {
+		if paths := this.withoutAvoided(service, nodes, this.marshaller.GetOutputPaths(service, this.handler.Function, narrowed)); len(paths) > 0 {
 			return paths
 		}
 	}
-	return this.marshaller.GetOutputPaths(service, this.handler.Function, nodes)
+	return this.withoutAvoided(service, nodes, this.marshaller.GetOutputPaths(service, this.handler.Function, nodes))
+}
+
+// withoutAvoided drops the paths whose variable also carries one of the avoided aspects.
+func (this *HandlerInfo) withoutAvoided(service devicemodel.Service, nodes []models.AspectNode, paths []string) []string {
+	if len(this.avoidNodes) == 0 || len(paths) == 0 {
+		return paths
+	}
+	avoided := []string{}
+	for _, node := range this.avoidNodes {
+		avoided = append(avoided, this.marshaller.GetOutputPaths(service, this.handler.Function, append(slices.Clone(nodes), node))...)
+	}
+	return slices.DeleteFunc(slices.Clone(paths), func(path string) bool { return slices.Contains(avoided, path) })
 }

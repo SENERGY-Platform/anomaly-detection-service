@@ -324,8 +324,13 @@ func (this *Controller) createRouterEntry(h handler.Entry, match []deviceselecti
 	if err != nil {
 		return HandlerInfo{}, err
 	}
+	avoidNodes, err := this.getAspectNodes(h.AvoidAspects)
+	if err != nil {
+		return HandlerInfo{}, err
+	}
 	return HandlerInfo{
 		preferNodes:      preferNodes,
+		avoidNodes:       avoidNodes,
 		config:           this.config,
 		handler:          h,
 		match:            match,

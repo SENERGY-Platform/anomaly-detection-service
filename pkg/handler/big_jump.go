@@ -35,12 +35,14 @@ func init() {
 	}, "urn:infai:ses:characteristic:3febed55-ba9b-43dc-8709-9c73bae3716e", 2, BigJumpHandler{})
 
 	/* Get Energy, kWh, Generation: the feed-in register (OBIS 2.8.0). Bidirectional meters carry
-	   Electricity on both counters, Generation tells the feed-in one apart. Total is preferred
-	   because inverters also carry a daily counter with Generation, which resets at midnight. */
+	   Electricity on both counters, Generation tells the feed-in one apart. Inverters also carry
+	   Generation on a daily counter that resets at midnight: Total is preferred and Today never read. */
 	Registry.RegisterWithPreferredAspects("big_jump_anom_electricity_generation_kwh", "Meter reading jumped unusually far", "urn:infai:ses:measuring-function:474471c3-e401-4b54-8963-53739a3b1de4", []string{
 		"urn:infai:ses:aspect:fa09fdeb-3dbe-42ca-9404-1ee9380bce2f", // Generation
 	}, []string{
 		"urn:infai:ses:aspect:fdc999eb-d366-44e8-9d24-bfd48d5fece1", // Total
+	}, []string{
+		"urn:infai:ses:aspect:82b9e844-1fa6-4fb5-8213-ec7333a9a8ba", // Today
 	}, "urn:infai:ses:characteristic:3febed55-ba9b-43dc-8709-9c73bae3716e", 2, BigJumpHandler{})
 
 	/* Get Volume, Water, Liter */

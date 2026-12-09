@@ -317,8 +317,8 @@ func TestKwhHandlersAspects(t *testing.T) {
 
 func TestRegisterWithPreferredAspects(t *testing.T) {
 	reg := NewRegister()
-	reg.RegisterWithPreferredAspects("test", "Display", "urn:infai:ses:measuring-function:f", []string{"urn:infai:ses:aspect:a"}, []string{"urn:infai:ses:aspect:t"}, "urn:infai:ses:characteristic:c", 2, noopHandler{})
-	reg.RegisterWithPreferredAspects("empty", "Display", "urn:infai:ses:measuring-function:f", []string{"urn:infai:ses:aspect:a"}, []string{"urn:infai:ses:aspect:t"}, "urn:infai:ses:characteristic:c", 0, noopHandler{})
+	reg.RegisterWithPreferredAspects("test", "Display", "urn:infai:ses:measuring-function:f", []string{"urn:infai:ses:aspect:a"}, []string{"urn:infai:ses:aspect:t"}, []string{"urn:infai:ses:aspect:d"}, "urn:infai:ses:characteristic:c", 2, noopHandler{})
+	reg.RegisterWithPreferredAspects("empty", "Display", "urn:infai:ses:measuring-function:f", []string{"urn:infai:ses:aspect:a"}, []string{"urn:infai:ses:aspect:t"}, []string{"urn:infai:ses:aspect:d"}, "urn:infai:ses:characteristic:c", 0, noopHandler{})
 	list := reg.List()
 	if len(list) != 1 {
 		t.Fatalf("expected only the entry with a buffer, got %#v", list)
@@ -326,6 +326,9 @@ func TestRegisterWithPreferredAspects(t *testing.T) {
 	entry := list[0]
 	if !reflect.DeepEqual(entry.GetAspects(), []string{"urn:infai:ses:aspect:a"}) || !reflect.DeepEqual(entry.PreferAspects, []string{"urn:infai:ses:aspect:t"}) {
 		t.Errorf("unexpected aspects %#v, preferred %#v", entry.GetAspects(), entry.PreferAspects)
+	}
+	if !reflect.DeepEqual(entry.AvoidAspects, []string{"urn:infai:ses:aspect:d"}) {
+		t.Errorf("unexpected avoided aspects %#v", entry.AvoidAspects)
 	}
 	if entry.MatchAnyAspect || entry.BufferSize != 2 {
 		t.Errorf("unexpected entry %#v", entry)

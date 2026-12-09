@@ -8,7 +8,8 @@ and reports its total rounded to a fixed step.
 
 The feed-in register of an electricity meter (OBIS 2.8.0) is watched by
 `big_jump_anom_electricity_generation_kwh` and `jump_back_anom_electricity_generation_kwh`. They
-select through aspect Generation and prefer a variable that also carries Total, see
+select through aspect Generation, prefer a variable that also carries Total and never read one
+that carries Today, a daily counter resetting at midnight, see
 [Aspects arrive as a list](aspects-arrive-as-a-list.md). A service whose only energy variable is
 the feed-in counter, such as a separate export service or an inverter, is also read by the
 `*_electricity_consumption_total_kwh` registrations through Electricity or Total, so its anomalies

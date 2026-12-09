@@ -38,6 +38,7 @@ type HandlerInfo struct {
 	protocols        map[string]models.Protocol
 	aspectNodes      []models.AspectNode
 	preferNodes      []models.AspectNode
+	avoidNodes       []models.AspectNode
 	marshaller       *marshaller.Marshaller
 	valKeyClient     valkey.Client
 	deviceRepoClient client.Interface
