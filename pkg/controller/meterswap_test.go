@@ -47,6 +47,13 @@ func timePtr(t time.Time) *time.Time {
 	return &t
 }
 
+func withReadings(link models.ThingDeviceLink, serviceIds ...string) models.ThingDeviceLink {
+	for _, serviceId := range serviceIds {
+		link.Readings = append(link.Readings, models.ThingDeviceLinkReading{ServiceId: serviceId, Column: "value"})
+	}
+	return link
+}
+
 func meterThing(links ...models.ThingDeviceLink) models.Thing {
 	return models.Thing{Id: "thing", Kind: models.ThingKindMeter, DeviceLinks: links}
 }
@@ -57,25 +64,25 @@ func TestMeterSwapsOf(t *testing.T) {
 		name     string
 		things   []models.Thing
 		deviceId string
-		expected []time.Time
+		expected []meterSwap
 	}{
 		{
 			name:     "a swap that keeps the reader",
 			things:   []models.Thing{meterThing(link("d", before, timePtr(swapAt)), link("d", swapAt, nil))},
 			deviceId: "d",
-			expected: []time.Time{swapAt},
+			expected: []meterSwap{{at: swapAt}},
 		},
 		{
 			name:     "a swap to another device, seen from the new one",
 			things:   []models.Thing{meterThing(link("old", before, timePtr(swapAt)), link("d", swapAt, nil))},
 			deviceId: "d",
-			expected: []time.Time{swapAt},
+			expected: []meterSwap{{at: swapAt}},
 		},
 		{
 			name:     "a swap to another device, seen from the old one",
 			things:   []models.Thing{meterThing(link("d", before, timePtr(swapAt)), link("new", swapAt, nil))},
 			deviceId: "d",
-			expected: []time.Time{swapAt},
+			expected: []meterSwap{{at: swapAt}},
 		},
 		{
 			name:     "a swap of another reader of the same meter",
@@ -86,7 +93,31 @@ func TestMeterSwapsOf(t *testing.T) {
 			name:     "the same instant in another zone",
 			things:   []models.Thing{meterThing(link("d", before, timePtr(swapAt.In(time.FixedZone("CET", 3600)))), link("d", swapAt, nil))},
 			deviceId: "d",
-			expected: []time.Time{swapAt},
+			expected: []meterSwap{{at: swapAt}},
+		},
+		{
+			name: "readings on both links name the services of the swapped meter",
+			things: []models.Thing{meterThing(
+				withReadings(link("d", before, timePtr(swapAt)), "gas"), withReadings(link("d", swapAt, nil), "gas", "gas2"),
+			)},
+			deviceId: "d",
+			expected: []meterSwap{{at: swapAt, services: map[string]bool{"gas": true, "gas2": true}}},
+		},
+		{
+			name: "readings of the other device are not the device's services",
+			things: []models.Thing{meterThing(
+				withReadings(link("old", before, timePtr(swapAt)), "old-service"), withReadings(link("d", swapAt, nil), "gas"),
+			)},
+			deviceId: "d",
+			expected: []meterSwap{{at: swapAt, services: map[string]bool{"gas": true}}},
+		},
+		{
+			name: "readings on one link only apply the swap to the whole device",
+			things: []models.Thing{meterThing(
+				link("d", before, timePtr(swapAt)), withReadings(link("d", swapAt, nil), "gas"),
+			)},
+			deviceId: "d",
+			expected: []meterSwap{{at: swapAt}},
 		},
 		{
 			name:     "a gap between the links is no swap",
@@ -119,7 +150,7 @@ func TestMeterSwapsOf(t *testing.T) {
 				t.Fatalf("expected %v, got %v", test.expected, actual)
 			}
 			for i := range actual {
-				if !actual[i].Equal(test.expected[i]) {
+				if !actual[i].at.Equal(test.expected[i].at) || !reflect.DeepEqual(actual[i].services, test.expected[i].services) {
 					t.Errorf("expected %v, got %v", test.expected, actual)
 				}
 			}
@@ -180,7 +211,7 @@ func TestMeterSwapWithin(t *testing.T) {
 			{swapAt.Add(-2 * time.Hour), swapAt},
 			{swapAt, swapAt.Add(2 * time.Hour)},
 		} {
-			at, found, err := swaps.swapWithin(ctx, "d", window[0], window[1])
+			at, found, err := swaps.swapWithin(ctx, "d", "s", window[0], window[1])
 			if err != nil || !found || !at.Equal(swapAt) {
 				t.Errorf("%v: expected the swap, got %v %v %v", window, at, found, err)
 			}
@@ -189,7 +220,7 @@ func TestMeterSwapWithin(t *testing.T) {
 			{swapAt.Add(time.Millisecond), swapAt.Add(2 * time.Hour)},
 			{swapAt.Add(-2 * time.Hour), swapAt.Add(-time.Millisecond)},
 		} {
-			_, found, err := swaps.swapWithin(ctx, "d", window[0], window[1])
+			_, found, err := swaps.swapWithin(ctx, "d", "s", window[0], window[1])
 			if err != nil || found {
 				t.Errorf("%v: expected no swap, got %v %v", window, found, err)
 			}
@@ -199,7 +230,7 @@ func TestMeterSwapWithin(t *testing.T) {
 	t.Run("the request names the device and carries the token", func(t *testing.T) {
 		server := &thingsServer{things: swapped}
 		swaps := newTestMeterSwaps(t, server, &testClock{now: swapAt})
-		if _, _, err := swaps.swapWithin(ctx, "urn:infai:ses:device:a&b", swapAt, swapAt); err != nil {
+		if _, _, err := swaps.swapWithin(ctx, "urn:infai:ses:device:a&b", "s", swapAt, swapAt); err != nil {
 			t.Fatal(err)
 		}
 		request := server.requests[0]
@@ -214,7 +245,7 @@ func TestMeterSwapWithin(t *testing.T) {
 			link("d", swapAt.Add(-2*time.Hour), timePtr(earlier)), link("d", earlier, timePtr(swapAt)), link("d", swapAt, nil),
 		)}}
 		swaps := newTestMeterSwaps(t, server, &testClock{now: swapAt})
-		at, found, err := swaps.swapWithin(ctx, "d", swapAt.Add(-2*time.Hour), swapAt)
+		at, found, err := swaps.swapWithin(ctx, "d", "s", swapAt.Add(-2*time.Hour), swapAt)
 		if err != nil || !found || !at.Equal(swapAt) {
 			t.Errorf("expected %v, got %v %v %v", swapAt, at, found, err)
 		}
@@ -225,7 +256,7 @@ func TestMeterSwapWithin(t *testing.T) {
 		clock := &testClock{now: swapAt}
 		swaps := newTestMeterSwaps(t, server, clock)
 		lookup := func(deviceId string) {
-			if _, _, err := swaps.swapWithin(ctx, deviceId, swapAt, swapAt); err != nil {
+			if _, _, err := swaps.swapWithin(ctx, deviceId, "s", swapAt, swapAt); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -246,17 +277,39 @@ func TestMeterSwapWithin(t *testing.T) {
 		}
 	})
 
-	t.Run("a failed lookup is an error and is not cached", func(t *testing.T) {
+	t.Run("a failed lookup is an error and is cached for a shorter time", func(t *testing.T) {
 		server := &thingsServer{things: swapped, status: http.StatusForbidden}
-		swaps := newTestMeterSwaps(t, server, &testClock{now: swapAt})
-		if _, found, err := swaps.swapWithin(ctx, "d", swapAt, swapAt); err == nil || found {
+		clock := &testClock{now: swapAt}
+		swaps := newTestMeterSwaps(t, server, clock)
+		if _, found, err := swaps.swapWithin(ctx, "d", "s", swapAt, swapAt); err == nil || found {
 			t.Errorf("expected an error, got %v %v", found, err)
 		}
 		server.mux.Lock()
 		server.status = 0
 		server.mux.Unlock()
-		if _, found, err := swaps.swapWithin(ctx, "d", swapAt, swapAt); err != nil || !found {
+		clock.Advance(meterSwapFailureTtl - time.Second)
+		if _, found, err := swaps.swapWithin(ctx, "d", "s", swapAt, swapAt); err == nil || found {
+			t.Errorf("expected the cached error, got %v %v", found, err)
+		}
+		if server.count() != 1 {
+			t.Errorf("expected 1 request, got %v", server.count())
+		}
+		clock.Advance(time.Second)
+		if _, found, err := swaps.swapWithin(ctx, "d", "s", swapAt, swapAt); err != nil || !found {
 			t.Errorf("expected the swap, got %v %v", found, err)
+		}
+	})
+
+	t.Run("a swap with readings applies to the named services only", func(t *testing.T) {
+		server := &thingsServer{things: []models.Thing{meterThing(
+			withReadings(link("d", swapAt.Add(-time.Hour), timePtr(swapAt)), "gas"), withReadings(link("d", swapAt, nil), "gas"),
+		)}}
+		swaps := newTestMeterSwaps(t, server, &testClock{now: swapAt})
+		if _, found, err := swaps.swapWithin(ctx, "d", "gas", swapAt, swapAt); err != nil || !found {
+			t.Errorf("expected the swap for gas, got %v %v", found, err)
+		}
+		if _, found, err := swaps.swapWithin(ctx, "d", "water", swapAt, swapAt); err != nil || found {
+			t.Errorf("expected no swap for water, got %v %v", found, err)
 		}
 	})
 
@@ -270,7 +323,7 @@ func TestMeterSwapWithin(t *testing.T) {
 	t.Run("all pages are read", func(t *testing.T) {
 		server := &thingsServer{things: append(filler(meterSwapPageSize), swapped...)}
 		swaps := newTestMeterSwaps(t, server, &testClock{now: swapAt})
-		if _, found, err := swaps.swapWithin(ctx, "d", swapAt, swapAt); err != nil || !found {
+		if _, found, err := swaps.swapWithin(ctx, "d", "s", swapAt, swapAt); err != nil || !found {
 			t.Errorf("expected the swap on the second page, got %v %v", found, err)
 		}
 		if server.count() != 2 {
@@ -281,7 +334,7 @@ func TestMeterSwapWithin(t *testing.T) {
 	t.Run("a server that ignores the limit is read once", func(t *testing.T) {
 		server := &thingsServer{things: append(filler(meterSwapPageSize+1), swapped...), ignore: true}
 		swaps := newTestMeterSwaps(t, server, &testClock{now: swapAt})
-		if _, found, err := swaps.swapWithin(ctx, "d", swapAt, swapAt); err != nil || !found {
+		if _, found, err := swaps.swapWithin(ctx, "d", "s", swapAt, swapAt); err != nil || !found {
 			t.Errorf("expected the swap, got %v %v", found, err)
 		}
 		if server.count() != 1 {
@@ -292,7 +345,7 @@ func TestMeterSwapWithin(t *testing.T) {
 	t.Run("a server that never ends its pages is an error", func(t *testing.T) {
 		server := &thingsServer{things: filler(meterSwapPageSize), ignore: true}
 		swaps := newTestMeterSwaps(t, server, &testClock{now: swapAt})
-		if _, _, err := swaps.swapWithin(ctx, "d", swapAt, swapAt); err == nil {
+		if _, _, err := swaps.swapWithin(ctx, "d", "s", swapAt, swapAt); err == nil {
 			t.Error("expected an error")
 		}
 		if server.count() != meterSwapMaxPages {
@@ -302,15 +355,17 @@ func TestMeterSwapWithin(t *testing.T) {
 }
 
 type stubSwapLookup struct {
-	at       time.Time
-	found    bool
-	err      error
-	from     time.Time
-	until    time.Time
-	requests int
+	at        time.Time
+	found     bool
+	err       error
+	from      time.Time
+	until     time.Time
+	serviceId string
+	requests  int
 }
 
-func (this *stubSwapLookup) swapWithin(_ context.Context, _ string, from time.Time, until time.Time) (time.Time, bool, error) {
+func (this *stubSwapLookup) swapWithin(_ context.Context, _ string, serviceId string, from time.Time, until time.Time) (time.Time, bool, error) {
+	this.serviceId = serviceId
 	this.requests++
 	this.from, this.until = from, until
 	return this.at, this.found, this.err
@@ -383,8 +438,8 @@ func TestExplainedByMeterSwap(t *testing.T) {
 				}
 				return
 			}
-			if !test.lookup.from.Equal(valueTime.Add(-window)) || !test.lookup.until.Equal(valueTime) {
-				t.Errorf("unexpected window %v %v", test.lookup.from, test.lookup.until)
+			if !test.lookup.from.Equal(valueTime.Add(-window)) || !test.lookup.until.Equal(valueTime) || test.lookup.serviceId != serviceId {
+				t.Errorf("unexpected lookup %v %v %v", test.lookup.from, test.lookup.until, test.lookup.serviceId)
 			}
 		})
 	}

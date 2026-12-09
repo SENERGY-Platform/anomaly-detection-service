@@ -20,18 +20,23 @@ above it, or a changed transformer factor, makes big_jump fire.
 2. A swap is an instant at which a link of a meter thing ends and another link of the same thing
    starts. Links are half-open, `[from, until)`, so the two touch. The device may be on either
    side: the reader that stays for a replaced meter, the old or the new device of a replaced
-   reader. A swap of another reader of the same meter does not count.
+   reader. A swap of another reader of the same meter does not count. When both links carry
+   readings, the swap applies only to the services named in the readings of the device's links,
+   so a device reading a gas and a water meter keeps reporting water after a gas meter swap.
+   Without readings on both links the swap applies to every service of the device.
 3. A swap within `METER_SWAP_WINDOW` (default `2h`) before the time of the triggering value
    explains the finding. It is not reported, an info log names the swap, and the stored values of
    the detector are cut to the newest, so the next comparison starts from the new meter's level.
 4. If the lookup fails, the finding is reported and the failure logged.
 
-Answers are cached per device for five minutes, and the lookup only runs when a detector is about
-to report, never per message.
+Answers are cached per device for five minutes, failures for one minute, so a device-repository
+that hangs delays the consumer by the five second request timeout at most once a minute per
+device. The lookup only runs when a detector is about to report, never per message.
 
 ## Limits
 
-- A real jump within the window after a swap is not reported either.
+- A real jump within the window after a swap is not reported either, on every service of the
+  device when the links carry no readings.
 - big_jump keeps what it learned about the old meter, such as its rounding step. A new meter
   with a coarser step can raise a big_jump until the next windows are learned.
 - The window is measured from the time the platform received the value, like all detectors.

@@ -31,14 +31,24 @@ import (
 	"github.com/SENERGY-Platform/models/go/models"
 )
 
-// meterSwapLookup finds the latest meter swap of a device within [from, until].
+// meterSwapLookup finds the latest meter swap of a device service within [from, until].
 type meterSwapLookup interface {
-	swapWithin(ctx context.Context, deviceId string, from time.Time, until time.Time) (at time.Time, found bool, err error)
+	swapWithin(ctx context.Context, deviceId string, serviceId string, from time.Time, until time.Time) (at time.Time, found bool, err error)
+}
+
+// meterSwap is a swap the device took part in. services is nil when the swap applies to every
+// service of the device, because the links do not tell which service reads the meter.
+type meterSwap struct {
+	at       time.Time
+	services map[string]bool
 }
 
 const (
 	// meterSwapCacheTtl bounds how long a swap recorded after a lookup stays unseen
 	meterSwapCacheTtl = 5 * time.Minute
+	// meterSwapFailureTtl keeps a device-repository that hangs from delaying every finding by
+	// the request timeout
+	meterSwapFailureTtl = time.Minute
 	// meterSwapCachePrune is the cache size from which expired entries are dropped on insert
 	meterSwapCachePrune = 1000
 	meterSwapPageSize   = 100
@@ -54,14 +64,23 @@ type meterSwaps struct {
 	token   string
 	client  *http.Client
 	ttl     time.Duration
+	failTtl time.Duration
 	now     func() time.Time
 	mux     sync.Mutex
 	cache   map[string]meterSwapCacheEntry
 }
 
 type meterSwapCacheEntry struct {
-	swaps   []time.Time
+	swaps   []meterSwap
+	err     error
 	fetched time.Time
+}
+
+func (this meterSwapCacheEntry) ttl(owner *meterSwaps) time.Duration {
+	if this.err != nil {
+		return owner.failTtl
+	}
+	return owner.ttl
 }
 
 func newMeterSwaps(baseUrl string, token string) *meterSwaps {
@@ -70,52 +89,54 @@ func newMeterSwaps(baseUrl string, token string) *meterSwaps {
 		token:   token,
 		client:  http.DefaultClient,
 		ttl:     meterSwapCacheTtl,
+		failTtl: meterSwapFailureTtl,
 		now:     time.Now,
 		cache:   map[string]meterSwapCacheEntry{},
 	}
 }
 
-func (this *meterSwaps) swapWithin(ctx context.Context, deviceId string, from time.Time, until time.Time) (at time.Time, found bool, err error) {
+func (this *meterSwaps) swapWithin(ctx context.Context, deviceId string, serviceId string, from time.Time, until time.Time) (at time.Time, found bool, err error) {
 	swaps, err := this.swaps(ctx, deviceId)
 	if err != nil {
 		return at, false, err
 	}
 	for _, swap := range swaps {
-		if !swap.Before(from) && !swap.After(until) && (!found || swap.After(at)) {
-			at, found = swap, true
+		applies := swap.services == nil || swap.services[serviceId]
+		if applies && !swap.at.Before(from) && !swap.at.After(until) && (!found || swap.at.After(at)) {
+			at, found = swap.at, true
 		}
 	}
 	return at, found, nil
 }
 
-// swaps answers from the cache while the entry is younger than the ttl. A failed lookup is not
-// cached, so the next finding asks again.
-func (this *meterSwaps) swaps(ctx context.Context, deviceId string) ([]time.Time, error) {
+// swaps answers from the cache while the entry is younger than its ttl. A failed lookup is cached
+// for a shorter time and answered with its error again.
+func (this *meterSwaps) swaps(ctx context.Context, deviceId string) ([]meterSwap, error) {
 	this.mux.Lock()
 	entry, ok := this.cache[deviceId]
 	this.mux.Unlock()
-	if ok && this.now().Sub(entry.fetched) < this.ttl {
+	if ok && this.now().Sub(entry.fetched) < entry.ttl(this) {
+		if entry.err != nil {
+			return nil, fmt.Errorf("cached failure of %v: %w", entry.fetched, entry.err)
+		}
 		return entry.swaps, nil
 	}
 	fetched := this.now()
 	swaps, err := this.fetch(ctx, deviceId)
-	if err != nil {
-		return nil, err
-	}
 	this.mux.Lock()
 	defer this.mux.Unlock()
 	if len(this.cache) >= meterSwapCachePrune {
 		for key, known := range this.cache {
-			if this.now().Sub(known.fetched) >= this.ttl {
+			if this.now().Sub(known.fetched) >= known.ttl(this) {
 				delete(this.cache, key)
 			}
 		}
 	}
-	this.cache[deviceId] = meterSwapCacheEntry{swaps: swaps, fetched: fetched}
-	return swaps, nil
+	this.cache[deviceId] = meterSwapCacheEntry{swaps: swaps, err: err, fetched: fetched}
+	return swaps, err
 }
 
-func (this *meterSwaps) fetch(ctx context.Context, deviceId string) ([]time.Time, error) {
+func (this *meterSwaps) fetch(ctx context.Context, deviceId string) ([]meterSwap, error) {
 	ctx, cancel := context.WithTimeout(ctx, meterSwapTimeout)
 	defer cancel()
 	things := []models.Thing{}
@@ -159,10 +180,12 @@ func (this *meterSwaps) fetchPage(ctx context.Context, deviceId string, offset i
 	return list, err
 }
 
-// meterSwapsOf returns the instants at which a link of a meter thing ends and another link of the
-// same thing starts, with the device on either side. Links are half-open, so a swap is an end
-// equal to a start. Links of consumer things carry no counter and are skipped.
-func meterSwapsOf(things []models.Thing, deviceId string) (swaps []time.Time) {
+// meterSwapsOf returns the swaps of meter things the device took part in: a link ends and another
+// link of the same thing starts at the same instant, the device on either side. Links are
+// half-open, so a swap is an end equal to a start. When both links carry readings, the swap
+// applies to the services named in the readings of the device's links only, since a device can
+// read several meters. Links of consumer things carry no counter and are skipped.
+func meterSwapsOf(things []models.Thing, deviceId string) (swaps []meterSwap) {
 	for _, thing := range things {
 		if thing.Kind != models.ThingKindMeter {
 			continue
@@ -172,9 +195,22 @@ func meterSwapsOf(things []models.Thing, deviceId string) (swaps []time.Time) {
 				continue
 			}
 			for j, started := range thing.DeviceLinks {
-				if i != j && ended.Until.Equal(started.From) && (ended.DeviceId == deviceId || started.DeviceId == deviceId) {
-					swaps = append(swaps, started.From)
+				if i == j || !ended.Until.Equal(started.From) || (ended.DeviceId != deviceId && started.DeviceId != deviceId) {
+					continue
 				}
+				swap := meterSwap{at: started.From}
+				if len(ended.Readings) > 0 && len(started.Readings) > 0 {
+					swap.services = map[string]bool{}
+					for _, link := range []models.ThingDeviceLink{ended, started} {
+						if link.DeviceId != deviceId {
+							continue
+						}
+						for _, reading := range link.Readings {
+							swap.services[reading.ServiceId] = true
+						}
+					}
+				}
+				swaps = append(swaps, swap)
 			}
 		}
 	}
@@ -191,7 +227,7 @@ func (this *HandlerInfo) explainedByMeterSwap(deviceId string, serviceId string,
 		return false
 	}
 	logger := this.config.GetLogger()
-	at, found, err := this.meterSwaps.swapWithin(context.Background(), deviceId, t.Add(-this.meterSwapWindow), t)
+	at, found, err := this.meterSwaps.swapWithin(context.Background(), deviceId, serviceId, t.Add(-this.meterSwapWindow), t)
 	if err != nil {
 		logger.Error("unable to look up meter swaps, the anomaly is reported", "handler", this.handler.Name, "device", deviceId, "service", serviceId, "error", err)
 		return false
