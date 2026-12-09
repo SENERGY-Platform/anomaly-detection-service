@@ -16,6 +16,9 @@ the feed-in counter, such as a separate export service or an inverter, is also r
 are stored under both names. zero_reading has no feed-in registration, because a meter without
 feed-in reads zero there by nature.
 
+A jump_back or big_jump that follows a meter swap recorded in the device-repository is not
+reported, see [Meter swaps do not raise jump_back or big_jump](meter-swaps.md).
+
 **Not this** for values that rise and fall by nature, such as power or temperature: neither
 handler is registered for them, and a falling value is normal there.
 

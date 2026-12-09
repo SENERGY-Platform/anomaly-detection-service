@@ -31,6 +31,13 @@ type Handler interface {
 	Handle(context Context, values []interface{}) (anomaly bool, description string, err error)
 }
 
+// MeterSwapAware is implemented by handlers whose findings a replaced meter explains: the new
+// meter counts from its own level. The controller drops such a finding when a meter swap of the
+// device was recorded shortly before it.
+type MeterSwapAware interface {
+	ExplainedByMeterSwap() bool
+}
+
 type Context struct {
 	DeviceId  string
 	ServiceId string

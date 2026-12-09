@@ -28,6 +28,7 @@
     "permissions_v2_url": "http://permv2.permissions:8080",
     "api_access_log": true,
     "silence_sweep_interval": "5m",
+    "meter_swap_window": "2h",
 
     "log_level": "info"
 }

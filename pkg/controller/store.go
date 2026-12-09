@@ -64,7 +64,7 @@ func (this *Store) Set(key string, value interface{}) (err error) {
 }
 
 func (this *HandlerInfo) storeAndListValues(handlerName string, deviceId string, serviceId string, size int, value interface{}) (result []interface{}, err error) {
-	key := fmt.Sprintf("%s_%s_%s", handlerName, deviceId, serviceId)
+	key := valuesKey(handlerName, deviceId, serviceId)
 
 	valueBuff, err := json.Marshal(value)
 	if err != nil {
@@ -99,4 +99,15 @@ func (this *HandlerInfo) storeAndListValues(handlerName string, deviceId string,
 	}
 	slices.Reverse(result)
 	return result, nil
+}
+
+func valuesKey(handlerName string, deviceId string, serviceId string) string {
+	return fmt.Sprintf("%s_%s_%s", handlerName, deviceId, serviceId)
+}
+
+// resetValues keeps only the newest stored value of the handler for the device service.
+func (this *HandlerInfo) resetValues(deviceId string, serviceId string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return this.valKeyClient.Do(ctx, this.valKeyClient.B().Ltrim().Key(valuesKey(this.handler.Name, deviceId, serviceId)).Start(0).Stop(0).Build()).Error()
 }

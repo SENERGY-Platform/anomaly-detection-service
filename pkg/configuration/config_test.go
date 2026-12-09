@@ -191,3 +191,46 @@ func TestLoadSilenceSweepIntervalDefault(t *testing.T) {
 		t.Errorf("expected 5m, got %v err=%v", interval, err)
 	}
 }
+
+func TestGetMeterSwapWindow(t *testing.T) {
+	tests := []struct {
+		value    string
+		expected time.Duration
+		err      bool
+	}{
+		{value: "", expected: DefaultMeterSwapWindow},
+		{value: "2h", expected: 2 * time.Hour},
+		{value: " 30m ", expected: 30 * time.Minute},
+		{value: "0s", err: true},
+		{value: "-2h", err: true},
+		{value: "7200", err: true},
+	}
+	for _, test := range tests {
+		t.Run(fmt.Sprintf("%q", test.value), func(t *testing.T) {
+			conf := Config{MeterSwapWindow: test.value}
+			actual, err := conf.GetMeterSwapWindow()
+			if test.err {
+				if err == nil {
+					t.Errorf("expected an error, got %v", actual)
+				}
+				return
+			}
+			if err != nil || actual != test.expected {
+				t.Errorf("expected %v, got %v err=%v", test.expected, actual, err)
+			}
+		})
+	}
+}
+
+func TestLoadMeterSwapWindowDefault(t *testing.T) {
+	t.Setenv("METER_SWAP_WINDOW", "")
+	os.Unsetenv("METER_SWAP_WINDOW")
+	conf, err := Load("../../config.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	window, err := conf.GetMeterSwapWindow()
+	if err != nil || window != 2*time.Hour {
+		t.Errorf("expected 2h, got %v err=%v", window, err)
+	}
+}

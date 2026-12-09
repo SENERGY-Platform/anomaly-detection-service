@@ -56,6 +56,7 @@ type Config struct {
 	PermissionsV2Url                     string       `json:"permissions_v2_url" env_var:"PERMISSIONS_V2_URL"`
 	ApiAccessLog                         bool         `json:"api_access_log" env_var:"API_ACCESS_LOG"`
 	SilenceSweepInterval                 string       `json:"silence_sweep_interval" env_var:"SILENCE_SWEEP_INTERVAL"`
+	MeterSwapWindow                      string       `json:"meter_swap_window" env_var:"METER_SWAP_WINDOW"`
 
 	LogLevel string       `json:"log_level"`
 	logger   *slog.Logger `json:"-"`
@@ -86,17 +87,30 @@ const DefaultSilenceSweepInterval = 5 * time.Minute
 // GetSilenceSweepInterval parses SilenceSweepInterval. A value that is set but not a positive
 // duration is an error, so a typo fails at startup instead of silently changing the interval.
 func (this *Config) GetSilenceSweepInterval() (time.Duration, error) {
-	if strings.TrimSpace(this.SilenceSweepInterval) == "" {
-		return DefaultSilenceSweepInterval, nil
+	return positiveDuration("silence_sweep_interval", this.SilenceSweepInterval, DefaultSilenceSweepInterval)
+}
+
+// DefaultMeterSwapWindow applies when MeterSwapWindow is empty.
+const DefaultMeterSwapWindow = 2 * time.Hour
+
+// GetMeterSwapWindow parses MeterSwapWindow, how far before a finding a recorded meter swap
+// explains it. Like the sweep interval, a value that is set but invalid is an error.
+func (this *Config) GetMeterSwapWindow() (time.Duration, error) {
+	return positiveDuration("meter_swap_window", this.MeterSwapWindow, DefaultMeterSwapWindow)
+}
+
+func positiveDuration(name string, raw string, fallback time.Duration) (time.Duration, error) {
+	if strings.TrimSpace(raw) == "" {
+		return fallback, nil
 	}
-	interval, err := time.ParseDuration(strings.TrimSpace(this.SilenceSweepInterval))
+	duration, err := time.ParseDuration(strings.TrimSpace(raw))
 	if err != nil {
-		return 0, fmt.Errorf("invalid silence_sweep_interval %q: %w", this.SilenceSweepInterval, err)
+		return 0, fmt.Errorf("invalid %s %q: %w", name, raw, err)
 	}
-	if interval <= 0 {
-		return 0, fmt.Errorf("invalid silence_sweep_interval %q: must be positive", this.SilenceSweepInterval)
+	if duration <= 0 {
+		return 0, fmt.Errorf("invalid %s %q: must be positive", name, raw)
 	}
-	return interval, nil
+	return duration, nil
 }
 
 func (this *Config) GetLogger() *slog.Logger {

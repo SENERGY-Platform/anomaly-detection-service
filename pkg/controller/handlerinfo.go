@@ -43,6 +43,8 @@ type HandlerInfo struct {
 	valKeyClient     valkey.Client
 	deviceRepoClient client.Interface
 	anomalyStore     *anomalystore.Mongo
+	meterSwaps       meterSwapLookup
+	meterSwapWindow  time.Duration
 }
 
 func (this *HandlerInfo) Send(msg model.EventMessageWithTimestamp) error {
@@ -80,7 +82,7 @@ func (this *HandlerInfo) do(deviceId string, service models.Service, rawValue ma
 	if err != nil {
 		return errors.Join(fmt.Errorf("unable to handle"), err, model.ErrWillBeIgnored)
 	}
-	if anomaly {
+	if anomaly && !this.explainedByMeterSwap(deviceId, service.Id, timestamp) {
 		err = this.reactToAnomaly(this.handler.Name, this.handler.GetDisplayName(), deviceId, service.Id, desc, timestamp.Unix())
 		if err != nil {
 			return errors.Join(fmt.Errorf("unable to react to anomaly"), err, model.ErrWillBeIgnored)

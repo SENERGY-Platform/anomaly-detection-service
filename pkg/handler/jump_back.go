@@ -69,3 +69,9 @@ func (this JumpBackHandler) Handle(context Context, values []interface{}) (anoma
 	}
 	return false, "", nil
 }
+
+// ExplainedByMeterSwap is true: a new meter that counts from a lower level looks like this
+// finding.
+func (this JumpBackHandler) ExplainedByMeterSwap() bool {
+	return true
+}

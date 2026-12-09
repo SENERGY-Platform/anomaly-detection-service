@@ -56,6 +56,8 @@ type Controller struct {
 	debounce         *Debounce
 	consumer         *consumer.ManagedKafkaConsumer
 	silence          *silenceWatch
+	meterSwaps       meterSwapLookup
+	meterSwapWindow  time.Duration
 }
 
 func StartController(ctx context.Context, wg *sync.WaitGroup, config configuration.Config, register *handler.Register) (controller *Controller, err error) {
@@ -110,6 +112,13 @@ func StartController(ctx context.Context, wg *sync.WaitGroup, config configurati
 		config.GetLogger().Error("invalid silence sweep interval", "error", err)
 		return controller, err
 	}
+	controller.meterSwapWindow, err = config.GetMeterSwapWindow()
+	if err != nil {
+		config.GetLogger().Error("invalid meter swap window", "error", err)
+		return controller, err
+	}
+	controller.meterSwaps = newMeterSwaps(config.DeviceRepositoryUrl, InternalAdminToken)
+
 	reactor := &HandlerInfo{config: config, deviceRepoClient: repoClient, anomalyStore: anomalyStore}
 	controller.silence = newSilenceWatch(&valkeySilenceStore{client: valkeyClient}, func(pair silencePair, since time.Time, now time.Time) error {
 		return reactor.reactToAnomaly(SilenceDetectorName, silenceDisplayName, pair.DeviceId, pair.ServiceId, silenceDescription(since), now.Unix())
@@ -340,6 +349,8 @@ func (this *Controller) createRouterEntry(h handler.Entry, match []deviceselecti
 		valKeyClient:     this.valKeyClient,
 		deviceRepoClient: this.deviceRepoClient,
 		anomalyStore:     this.anomalyStore,
+		meterSwaps:       this.meterSwaps,
+		meterSwapWindow:  this.meterSwapWindow,
 	}, nil
 }
 

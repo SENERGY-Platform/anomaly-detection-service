@@ -207,3 +207,9 @@ func learnWindow(context Context, end float64, power float64) (powerLimit float6
 	quantile := powers[min(len(powers)-1, int(bigJumpQuantile*float64(len(powers))))]
 	return bigJumpPowerFactor * quantile, len(known), nil
 }
+
+// ExplainedByMeterSwap is true: a new meter that counts from a higher level, or a changed
+// transformer factor, looks like this finding.
+func (this BigJumpHandler) ExplainedByMeterSwap() bool {
+	return true
+}
