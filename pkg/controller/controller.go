@@ -211,6 +211,11 @@ func (this *Controller) LoadRegister(register *handler.Register) (serviceIds []s
 						serviceIds = append(serviceIds, s.Id)
 					}
 				}
+				// the topics stay consumed: another handler or the silence check may still need them
+				if this.excludesDetector(selectable.Device, h.Name) {
+					this.config.GetLogger().Debug("device excludes handler", "handler", h.Name, "device_id", selectable.Device.Id)
+					continue
+				}
 				match = append(match, selectable)
 			}
 		}
@@ -361,6 +366,33 @@ func (this *Controller) hasAnomalyDetectorAttribute(device *deviceselectionmodel
 		}
 	}
 	return false
+}
+
+// excludesDetector reports whether the device lists the detector in its exclude attribute
+// (see excludeAttributeKey). Names are compared exactly after trimming, so a prefix such as
+// "zero_reading" excludes nothing.
+func (this *Controller) excludesDetector(device *deviceselectionmodel.PermSearchDevice, detectorName string) bool {
+	if device == nil {
+		return false
+	}
+	key := this.excludeAttributeKey()
+	for _, attr := range device.Attributes {
+		if attr.Key != key {
+			continue
+		}
+		for _, name := range strings.Split(attr.Value, ",") {
+			if strings.TrimSpace(name) == detectorName {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// excludeAttributeKey is the device attribute holding a comma-separated list of detector names
+// that are skipped for the device.
+func (this *Controller) excludeAttributeKey() string {
+	return this.config.AnomalyDetectorAttribute + "/exclude"
 }
 
 // converterAdapter gives the local converter the context-taking signature marshaller v0.4 expects.
