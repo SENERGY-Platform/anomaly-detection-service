@@ -35,16 +35,17 @@ import (
 )
 
 // memorySilenceStore keeps the valkey semantics in memory: receipts at millisecond precision, a
-// receipt never lowered, a marker per pair naming the reported episode.
+// receipt never lowered, a marker per device naming the reported episode.
 type memorySilenceStore struct {
-	mux      sync.Mutex
-	receipts map[silencePair]int64
-	reported map[silencePair]int64
-	err      error
+	mux        sync.Mutex
+	receipts   map[silencePair]int64
+	partitions map[silencePair]int
+	reported   map[string]int64
+	err        error
 }
 
 func newMemorySilenceStore() *memorySilenceStore {
-	return &memorySilenceStore{receipts: map[silencePair]int64{}, reported: map[silencePair]int64{}}
+	return &memorySilenceStore{receipts: map[silencePair]int64{}, partitions: map[silencePair]int{}, reported: map[string]int64{}}
 }
 
 func (this *memorySilenceStore) Seen(_ context.Context, pair silencePair, t time.Time) error {
@@ -56,6 +57,16 @@ func (this *memorySilenceStore) Seen(_ context.Context, pair silencePair, t time
 	if known, ok := this.receipts[pair]; !ok || t.UnixMilli() > known {
 		this.receipts[pair] = t.UnixMilli()
 	}
+	return nil
+}
+
+func (this *memorySilenceStore) SetPartition(_ context.Context, pair silencePair, partition int) error {
+	this.mux.Lock()
+	defer this.mux.Unlock()
+	if this.err != nil {
+		return this.err
+	}
+	this.partitions[pair] = partition
 	return nil
 }
 
@@ -73,37 +84,38 @@ func (this *memorySilenceStore) Init(_ context.Context, pairs []silencePair, t t
 	return nil
 }
 
-func (this *memorySilenceStore) LastReceipts(_ context.Context) (map[silencePair]time.Time, error) {
+func (this *memorySilenceStore) LastReceipts(_ context.Context) (map[silencePair]silenceRecord, error) {
 	this.mux.Lock()
 	defer this.mux.Unlock()
 	if this.err != nil {
 		return nil, this.err
 	}
-	result := map[silencePair]time.Time{}
+	result := map[silencePair]silenceRecord{}
 	for pair, ms := range this.receipts {
-		result[pair] = time.UnixMilli(ms).UTC()
+		partition, ok := this.partitions[pair]
+		result[pair] = silenceRecord{since: time.UnixMilli(ms).UTC(), partition: partition, hasPartition: ok}
 	}
 	return result, nil
 }
 
-func (this *memorySilenceStore) Claim(_ context.Context, pair silencePair, since time.Time) (bool, error) {
+func (this *memorySilenceStore) Claim(_ context.Context, deviceId string, since time.Time) (bool, error) {
 	this.mux.Lock()
 	defer this.mux.Unlock()
 	if this.err != nil {
 		return false, this.err
 	}
-	if episode, ok := this.reported[pair]; ok && episode == since.UnixMilli() {
+	if episode, ok := this.reported[deviceId]; ok && episode == since.UnixMilli() {
 		return false, nil
 	}
-	this.reported[pair] = since.UnixMilli()
+	this.reported[deviceId] = since.UnixMilli()
 	return true, nil
 }
 
-func (this *memorySilenceStore) Unclaim(_ context.Context, pair silencePair, since time.Time) error {
+func (this *memorySilenceStore) Unclaim(_ context.Context, deviceId string, since time.Time) error {
 	this.mux.Lock()
 	defer this.mux.Unlock()
-	if episode, ok := this.reported[pair]; ok && episode == since.UnixMilli() {
-		delete(this.reported, pair)
+	if episode, ok := this.reported[deviceId]; ok && episode == since.UnixMilli() {
+		delete(this.reported, deviceId)
 	}
 	return nil
 }
@@ -111,14 +123,19 @@ func (this *memorySilenceStore) Unclaim(_ context.Context, pair silencePair, sin
 func (this *memorySilenceStore) Forget(_ context.Context, keep map[silencePair]bool) error {
 	this.mux.Lock()
 	defer this.mux.Unlock()
+	devices := map[string]bool{}
+	for pair := range keep {
+		devices[pair.DeviceId] = true
+	}
 	for pair := range this.receipts {
 		if !keep[pair] {
 			delete(this.receipts, pair)
+			delete(this.partitions, pair)
 		}
 	}
-	for pair := range this.reported {
-		if !keep[pair] {
-			delete(this.reported, pair)
+	for deviceId := range this.reported {
+		if !devices[deviceId] {
+			delete(this.reported, deviceId)
 		}
 	}
 	return nil
@@ -129,6 +146,13 @@ func (this *memorySilenceStore) receipt(pair silencePair) (time.Time, bool) {
 	defer this.mux.Unlock()
 	ms, ok := this.receipts[pair]
 	return time.UnixMilli(ms).UTC(), ok
+}
+
+func (this *memorySilenceStore) partition(pair silencePair) (int, bool) {
+	this.mux.Lock()
+	defer this.mux.Unlock()
+	partition, ok := this.partitions[pair]
+	return partition, ok
 }
 
 type testClock struct {
@@ -184,6 +208,13 @@ func newTestSilenceWatch(store silenceStore, clock *testClock) (*silenceWatch, *
 	return newSilenceWatch(store, recorder.report, clock.Now, slog.New(slog.NewTextHandler(io.Discard, nil))), recorder
 }
 
+// liveSweep sweeps with a consumer that is still delivering: a message of an unwatched device on
+// another topic arrives right before.
+func liveSweep(watch *silenceWatch, clock *testClock) {
+	watch.observe("heartbeat", 0, silencePair{DeviceId: "heartbeat", ServiceId: "heartbeat"}, clock.Now(), true)
+	watch.sweep()
+}
+
 func expectReports(t *testing.T, recorder *reportRecorder, expected ...silenceReport) {
 	t.Helper()
 	actual := recorder.list()
@@ -201,10 +232,10 @@ func TestSilenceSweep(t *testing.T) {
 		watch, recorder := newTestSilenceWatch(newMemorySilenceStore(), clock)
 		watch.setTargets(map[silencePair]time.Duration{pairA: time.Hour})
 		clock.Advance(time.Hour)
-		watch.sweep()
+		liveSweep(watch, clock)
 		expectReports(t, recorder)
 		clock.Advance(time.Millisecond)
-		watch.sweep()
+		liveSweep(watch, clock)
 		expectReports(t, recorder, silenceReport{pair: pairA, since: silenceStart})
 	})
 
@@ -214,7 +245,7 @@ func TestSilenceSweep(t *testing.T) {
 		watch.setTargets(map[silencePair]time.Duration{pairA: time.Hour})
 		for i := 0; i < 5; i++ {
 			clock.Advance(time.Hour)
-			watch.sweep()
+			liveSweep(watch, clock)
 		}
 		expectReports(t, recorder, silenceReport{pair: pairA, since: silenceStart})
 	})
@@ -224,15 +255,15 @@ func TestSilenceSweep(t *testing.T) {
 		watch, recorder := newTestSilenceWatch(newMemorySilenceStore(), clock)
 		watch.setTargets(map[silencePair]time.Duration{pairA: time.Hour})
 		clock.Advance(2 * time.Hour)
-		watch.sweep()
+		liveSweep(watch, clock)
 		second := clock.Now()
-		watch.observe(topicS1, pairA, second, true)
-		watch.sweep()
+		watch.observe(topicS1, 0, pairA, second, true)
+		liveSweep(watch, clock)
 		clock.Advance(30 * time.Minute)
-		watch.sweep()
+		liveSweep(watch, clock)
 		clock.Advance(31 * time.Minute)
-		watch.sweep()
-		watch.sweep()
+		liveSweep(watch, clock)
+		liveSweep(watch, clock)
 		expectReports(t, recorder, silenceReport{pair: pairA, since: silenceStart}, silenceReport{pair: pairA, since: second})
 	})
 
@@ -243,14 +274,14 @@ func TestSilenceSweep(t *testing.T) {
 		watch.setTargets(map[silencePair]time.Duration{pairA: time.Hour, pairB: time.Hour})
 		clock.Advance(2 * time.Hour)
 		watch.setTargets(map[silencePair]time.Duration{pairB: time.Hour})
-		watch.sweep()
+		liveSweep(watch, clock)
 		expectReports(t, recorder, silenceReport{pair: pairB, since: silenceStart})
 		if _, ok := store.receipt(pairA); ok {
 			t.Error("expected the unwatched pair to be forgotten")
 		}
 		// watched again later, it starts afresh rather than reporting the old receipt
 		watch.setTargets(map[silencePair]time.Duration{pairA: time.Hour, pairB: time.Hour})
-		watch.sweep()
+		liveSweep(watch, clock)
 		expectReports(t, recorder, silenceReport{pair: pairB, since: silenceStart})
 	})
 
@@ -259,7 +290,7 @@ func TestSilenceSweep(t *testing.T) {
 		watch, recorder := newTestSilenceWatch(newMemorySilenceStore(), clock)
 		watch.setTargets(map[silencePair]time.Duration{pairA: 3 * time.Hour, pairB: time.Hour})
 		clock.Advance(2 * time.Hour)
-		watch.sweep()
+		liveSweep(watch, clock)
 		expectReports(t, recorder, silenceReport{pair: pairB, since: silenceStart})
 	})
 
@@ -268,12 +299,12 @@ func TestSilenceSweep(t *testing.T) {
 		store := newMemorySilenceStore()
 		watch, recorder := newTestSilenceWatch(store, clock)
 		watch.setTargets(map[silencePair]time.Duration{pairA: time.Hour})
-		watch.observe(topicS1, pairA, silenceStart.Add(24*time.Hour), true)
+		watch.observe(topicS1, 0, pairA, silenceStart.Add(24*time.Hour), true)
 		if receipt, _ := store.receipt(pairA); !receipt.Equal(silenceStart) {
 			t.Errorf("expected the receipt capped at now, got %v", receipt)
 		}
 		clock.Advance(time.Hour + time.Second)
-		watch.sweep()
+		liveSweep(watch, clock)
 		expectReports(t, recorder, silenceReport{pair: pairA, since: silenceStart})
 	})
 
@@ -282,7 +313,7 @@ func TestSilenceSweep(t *testing.T) {
 		store := newMemorySilenceStore()
 		watch, _ := newTestSilenceWatch(store, clock)
 		watch.setTargets(map[silencePair]time.Duration{pairA: time.Hour})
-		watch.observe(topicS1, pairA, silenceStart, true)
+		watch.observe(topicS1, 0, pairA, silenceStart, true)
 		if receipt, _ := store.receipt(pairA); !receipt.Equal(silenceStart.Add(time.Hour)) {
 			t.Errorf("expected the receipt to stay, got %v", receipt)
 		}
@@ -294,7 +325,7 @@ func TestSilenceSweep(t *testing.T) {
 		watch, _ := newTestSilenceWatch(store, clock)
 		watch.setTargets(map[silencePair]time.Duration{pairA: time.Hour})
 		clock.Advance(time.Minute)
-		watch.observe(topicS1, pairA, clock.Now(), false)
+		watch.observe(topicS1, 0, pairA, clock.Now(), false)
 		if receipt, _ := store.receipt(pairA); !receipt.Equal(silenceStart) {
 			t.Errorf("expected the receipt to stay, got %v", receipt)
 		}
@@ -305,7 +336,7 @@ func TestSilenceSweep(t *testing.T) {
 		store := newMemorySilenceStore()
 		watch, _ := newTestSilenceWatch(store, clock)
 		watch.setTargets(map[silencePair]time.Duration{pairA: time.Hour})
-		watch.observe(topicS1, pairB, silenceStart, true)
+		watch.observe(topicS1, 0, pairB, silenceStart, true)
 		if _, ok := store.receipt(pairB); ok {
 			t.Error("expected no receipt for an unwatched pair")
 		}
@@ -317,10 +348,10 @@ func TestSilenceSweep(t *testing.T) {
 		recorder.err = errors.New("notifier down")
 		watch.setTargets(map[silencePair]time.Duration{pairA: time.Hour})
 		clock.Advance(2 * time.Hour)
-		watch.sweep()
+		liveSweep(watch, clock)
 		recorder.err = nil
-		watch.sweep()
-		watch.sweep()
+		liveSweep(watch, clock)
+		liveSweep(watch, clock)
 		expectReports(t, recorder, silenceReport{pair: pairA, since: silenceStart}, silenceReport{pair: pairA, since: silenceStart})
 	})
 
@@ -331,7 +362,7 @@ func TestSilenceSweep(t *testing.T) {
 		watch.setTargets(map[silencePair]time.Duration{pairA: time.Hour})
 		clock.Advance(2 * time.Hour)
 		store.err = errors.New("valkey down")
-		watch.sweep()
+		liveSweep(watch, clock)
 		expectReports(t, recorder)
 	})
 
@@ -343,10 +374,10 @@ func TestSilenceSweep(t *testing.T) {
 		clock.Advance(2 * time.Hour)
 		_ = store.Forget(context.Background(), nil)
 		lost := clock.Now()
-		watch.sweep()
+		liveSweep(watch, clock)
 		expectReports(t, recorder)
 		clock.Advance(time.Hour + time.Second)
-		watch.sweep()
+		liveSweep(watch, clock)
 		expectReports(t, recorder, silenceReport{pair: pairA, since: lost})
 	})
 }
@@ -360,12 +391,12 @@ func TestSilenceAcrossRestart(t *testing.T) {
 		before, recorder := newTestSilenceWatch(store, clock)
 		before.setTargets(map[silencePair]time.Duration{pairA: time.Hour})
 		clock.Advance(2 * time.Hour)
-		before.sweep()
+		liveSweep(before, clock)
 
 		after, recorderAfter := newTestSilenceWatch(store, clock)
 		after.setTargets(map[silencePair]time.Duration{pairA: time.Hour})
 		clock.Advance(2 * time.Hour)
-		after.sweep()
+		liveSweep(after, clock)
 		expectReports(t, recorder, silenceReport{pair: pairA, since: silenceStart})
 		expectReports(t, recorderAfter)
 	})
@@ -375,15 +406,56 @@ func TestSilenceAcrossRestart(t *testing.T) {
 		store := newMemorySilenceStore()
 		before, _ := newTestSilenceWatch(store, clock)
 		before.setTargets(map[silencePair]time.Duration{pairA: time.Hour})
+		before.observe(topicS1, 1, pairA, silenceStart, true)
 		clock.Advance(50 * time.Minute)
 
 		after, recorder := newTestSilenceWatch(store, clock)
 		after.setTargets(map[silencePair]time.Duration{pairA: time.Hour})
-		// another device on the same topic shows the consumer is past the deadline
+		// another device on the same partition shows the consumer is past the deadline
 		clock.Advance(15 * time.Minute)
-		after.observe(topicS1, pairB, clock.Now(), true)
-		after.sweep()
+		after.observe(topicS1, 1, pairB, clock.Now(), true)
+		liveSweep(after, clock)
 		expectReports(t, recorder, silenceReport{pair: pairA, since: silenceStart})
+	})
+
+	t.Run("another partition that caught up does not unlock a pair", func(t *testing.T) {
+		clock := &testClock{now: silenceStart}
+		store := newMemorySilenceStore()
+		before, _ := newTestSilenceWatch(store, clock)
+		before.setTargets(map[silencePair]time.Duration{pairA: time.Hour})
+		before.observe(topicS1, 1, pairA, silenceStart, true)
+		clock.Advance(50 * time.Minute)
+
+		after, recorder := newTestSilenceWatch(store, clock)
+		after.setTargets(map[silencePair]time.Duration{pairA: time.Hour})
+		clock.Advance(15 * time.Minute)
+		// partition 0 is live, partition 1 of pairA is still in the backlog
+		after.observe(topicS1, 0, pairB, clock.Now(), true)
+		after.observe(topicS1, 1, pairB, silenceStart.Add(10*time.Minute), true)
+		liveSweep(after, clock)
+		expectReports(t, recorder)
+	})
+
+	t.Run("the partition is learned from the values of the pair", func(t *testing.T) {
+		clock := &testClock{now: silenceStart}
+		store := newMemorySilenceStore()
+		watch, _ := newTestSilenceWatch(store, clock)
+		watch.setTargets(map[silencePair]time.Duration{pairA: time.Hour})
+		if _, ok := store.partition(pairA); ok {
+			t.Error("expected no partition before a value")
+		}
+		watch.observe(topicS1, 2, pairA, silenceStart, false)
+		if _, ok := store.partition(pairA); ok {
+			t.Error("expected a correction not to set the partition")
+		}
+		watch.observe(topicS1, 2, pairA, silenceStart, true)
+		if partition, ok := store.partition(pairA); !ok || partition != 2 {
+			t.Errorf("expected partition 2, got %v %v", partition, ok)
+		}
+		watch.observe(topicS1, 4, pairA, silenceStart, true)
+		if partition, ok := store.partition(pairA); !ok || partition != 4 {
+			t.Errorf("expected partition 4, got %v %v", partition, ok)
+		}
 	})
 
 	t.Run("without evidence it is reported once the max age has passed since the start", func(t *testing.T) {
@@ -396,10 +468,10 @@ func TestSilenceAcrossRestart(t *testing.T) {
 		after, recorder := newTestSilenceWatch(store, clock)
 		after.setTargets(map[silencePair]time.Duration{pairA: time.Hour})
 		clock.Advance(59 * time.Minute)
-		after.sweep()
+		liveSweep(after, clock)
 		expectReports(t, recorder)
 		clock.Advance(time.Minute)
-		after.sweep()
+		liveSweep(after, clock)
 		expectReports(t, recorder, silenceReport{pair: pairA, since: silenceStart})
 	})
 
@@ -415,10 +487,95 @@ func TestSilenceAcrossRestart(t *testing.T) {
 		after.setTargets(map[silencePair]time.Duration{pairA: time.Hour, pairB: time.Hour})
 		clock.Advance(5 * time.Minute)
 		// the backlog has reached the first hour of the downtime
-		after.observe(topicS1, pairA, silenceStart.Add(40*time.Minute), true)
-		after.observe(topicS1, pairB, silenceStart.Add(50*time.Minute), true)
-		after.sweep()
+		after.observe(topicS1, 0, pairA, silenceStart.Add(40*time.Minute), true)
+		after.observe(topicS1, 0, pairB, silenceStart.Add(50*time.Minute), true)
+		liveSweep(after, clock)
 		expectReports(t, recorder)
+	})
+}
+
+// A consumer that has stopped would make every watched device look silent at once.
+func TestSilenceStalledConsumer(t *testing.T) {
+	t.Run("nothing is reported before anything was consumed", func(t *testing.T) {
+		clock := &testClock{now: silenceStart}
+		watch, recorder := newTestSilenceWatch(newMemorySilenceStore(), clock)
+		watch.setTargets(map[silencePair]time.Duration{pairA: time.Hour, pairB: time.Hour})
+		clock.Advance(3 * time.Hour)
+		watch.sweep()
+		expectReports(t, recorder)
+	})
+
+	t.Run("nothing is reported while consumption stalls, and silence is reported once it resumes", func(t *testing.T) {
+		clock := &testClock{now: silenceStart}
+		watch, recorder := newTestSilenceWatch(newMemorySilenceStore(), clock)
+		watch.setTargets(map[silencePair]time.Duration{pairA: time.Hour, pairB: time.Hour})
+		liveSweep(watch, clock)
+		clock.Advance(30 * time.Minute)
+		liveSweep(watch, clock)
+		// the last consumed message is now older than the max age
+		clock.Advance(61 * time.Minute)
+		watch.sweep()
+		expectReports(t, recorder)
+		liveSweep(watch, clock)
+		expectReports(t, recorder, silenceReport{pair: pairA, since: silenceStart}, silenceReport{pair: pairB, since: silenceStart})
+	})
+
+	t.Run("the stall is measured against the max age of the device", func(t *testing.T) {
+		clock := &testClock{now: silenceStart}
+		watch, recorder := newTestSilenceWatch(newMemorySilenceStore(), clock)
+		watch.setTargets(map[silencePair]time.Duration{pairA: time.Hour, pairB: 3 * time.Hour})
+		clock.Advance(2 * time.Hour)
+		liveSweep(watch, clock)
+		clock.Advance(2 * time.Hour)
+		watch.sweep()
+		expectReports(t, recorder, silenceReport{pair: pairA, since: silenceStart}, silenceReport{pair: pairB, since: silenceStart})
+	})
+}
+
+// Services of one device that stop together raise one report.
+func TestSilencePerDevice(t *testing.T) {
+	first := silencePair{DeviceId: "d1", ServiceId: "urn:infai:ses:service:s1"}
+	second := silencePair{DeviceId: "d1", ServiceId: "urn:infai:ses:service:s2"}
+	targets := map[silencePair]time.Duration{first: time.Hour, second: time.Hour}
+
+	t.Run("the oldest silent service names the episode", func(t *testing.T) {
+		clock := &testClock{now: silenceStart}
+		watch, recorder := newTestSilenceWatch(newMemorySilenceStore(), clock)
+		watch.setTargets(targets)
+		clock.Advance(time.Minute)
+		watch.observe(model.ServiceIdToTopic(first.ServiceId), 0, first, clock.Now(), true)
+		clock.Advance(2 * time.Hour)
+		liveSweep(watch, clock)
+		liveSweep(watch, clock)
+		expectReports(t, recorder, silenceReport{pair: second, since: silenceStart})
+	})
+
+	t.Run("a second service falling silent later is the same episode", func(t *testing.T) {
+		clock := &testClock{now: silenceStart}
+		watch, recorder := newTestSilenceWatch(newMemorySilenceStore(), clock)
+		watch.setTargets(targets)
+		for i := 0; i < 6; i++ {
+			clock.Advance(20 * time.Minute)
+			watch.observe(model.ServiceIdToTopic(second.ServiceId), 0, second, clock.Now(), true)
+			liveSweep(watch, clock)
+		}
+		clock.Advance(2 * time.Hour)
+		liveSweep(watch, clock)
+		expectReports(t, recorder, silenceReport{pair: first, since: silenceStart})
+	})
+
+	t.Run("when the oldest one resumes, the remaining silence is a new episode", func(t *testing.T) {
+		clock := &testClock{now: silenceStart}
+		watch, recorder := newTestSilenceWatch(newMemorySilenceStore(), clock)
+		watch.setTargets(targets)
+		clock.Advance(10 * time.Minute)
+		watch.observe(model.ServiceIdToTopic(second.ServiceId), 0, second, clock.Now(), true)
+		secondSince := clock.Now()
+		clock.Advance(2 * time.Hour)
+		liveSweep(watch, clock)
+		watch.observe(model.ServiceIdToTopic(first.ServiceId), 0, first, clock.Now(), true)
+		liveSweep(watch, clock)
+		expectReports(t, recorder, silenceReport{pair: first, since: silenceStart}, silenceReport{pair: second, since: secondSince})
 	})
 }
 
@@ -538,7 +695,7 @@ func TestLoadRegisterSilence(t *testing.T) {
 	}
 	for i := 0; i < 48; i++ {
 		clock.Advance(time.Hour)
-		watch.sweep()
+		liveSweep(watch, clock)
 	}
 	expectReports(t, recorder, silenceReport{pair: silencePair{DeviceId: "watched", ServiceId: "s1"}, since: silenceStart})
 }
@@ -596,7 +753,7 @@ func TestSilenceConcurrent(t *testing.T) {
 			defer wg.Done()
 			for i := 0; i < 500; i++ {
 				clock.Advance(time.Second)
-				watch.observe("s", silencePair{DeviceId: fmt.Sprintf("d%v", (worker*7+i)%20), ServiceId: "s"}, clock.Now(), i%3 != 0)
+				watch.observe("s", i%3, silencePair{DeviceId: fmt.Sprintf("d%v", (worker*7+i)%20), ServiceId: "s"}, clock.Now(), i%3 != 0)
 			}
 		}(worker)
 	}

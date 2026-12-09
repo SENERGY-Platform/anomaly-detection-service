@@ -50,14 +50,16 @@ func TestValkeySilenceStore(t *testing.T) {
 	store := &valkeySilenceStore{client: client}
 
 	a := silencePair{DeviceId: "urn:infai:ses:device:a", ServiceId: "urn:infai:ses:service:s"}
+	a2 := silencePair{DeviceId: "urn:infai:ses:device:a", ServiceId: "urn:infai:ses:service:s2"}
 	b := silencePair{DeviceId: "urn:infai:ses:device:b", ServiceId: "urn:infai:ses:service:s"}
 	// ids with the separator of the other keys must not collide
 	c := silencePair{DeviceId: "x_y", ServiceId: "z"}
 	d := silencePair{DeviceId: "x", ServiceId: "y_z"}
 	t0 := time.Date(2026, 12, 9, 8, 0, 0, 123456789, time.UTC)
 	ms := func(t time.Time) time.Time { return time.UnixMilli(t.UnixMilli()).UTC() }
+	at := func(t time.Time) silenceRecord { return silenceRecord{since: ms(t)} }
 
-	expectReceipts := func(expected map[silencePair]time.Time) {
+	expectReceipts := func(expected map[silencePair]silenceRecord) {
 		t.Helper()
 		actual, err := store.LastReceipts(ctx)
 		if err != nil {
@@ -68,10 +70,10 @@ func TestValkeySilenceStore(t *testing.T) {
 		}
 	}
 
-	if err = store.Init(ctx, []silencePair{a, b, c, d}, t0); err != nil {
+	if err = store.Init(ctx, []silencePair{a, a2, b, c, d}, t0); err != nil {
 		t.Fatal(err)
 	}
-	expectReceipts(map[silencePair]time.Time{a: ms(t0), b: ms(t0), c: ms(t0), d: ms(t0)})
+	expectReceipts(map[silencePair]silenceRecord{a: at(t0), a2: at(t0), b: at(t0), c: at(t0), d: at(t0)})
 
 	// Init keeps what is stored, Seen only ever raises
 	if err = store.Init(ctx, []silencePair{a}, t0.Add(time.Hour)); err != nil {
@@ -83,38 +85,62 @@ func TestValkeySilenceStore(t *testing.T) {
 	if err = store.Seen(ctx, c, t0.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	expectReceipts(map[silencePair]time.Time{a: ms(t0), b: ms(t0), c: ms(t0.Add(time.Minute)), d: ms(t0)})
+	if err = store.SetPartition(ctx, b, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.SetPartition(ctx, c, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.SetPartition(ctx, c, 3); err != nil {
+		t.Fatal(err)
+	}
+	expectReceipts(map[silencePair]silenceRecord{
+		a: at(t0), a2: at(t0), d: at(t0),
+		b: {since: ms(t0), partition: 0, hasPartition: true},
+		c: {since: ms(t0.Add(time.Minute)), partition: 3, hasPartition: true},
+	})
 
-	claim := func(pair silencePair, since time.Time, expected bool) {
+	claim := func(deviceId string, since time.Time, expected bool) {
 		t.Helper()
-		claimed, err := store.Claim(ctx, pair, since)
+		claimed, err := store.Claim(ctx, deviceId, since)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if claimed != expected {
-			t.Errorf("claim %v %v: expected %v, got %v", pair, since, expected, claimed)
+			t.Errorf("claim %v %v: expected %v, got %v", deviceId, since, expected, claimed)
 		}
 	}
-	claim(a, ms(t0), true)
-	claim(a, ms(t0), false)
-	claim(b, ms(t0), true)
-	claim(a, ms(t0.Add(time.Hour)), true)
+	claim(a.DeviceId, ms(t0), true)
+	claim(a.DeviceId, ms(t0), false)
+	claim(b.DeviceId, ms(t0), true)
+	claim(a.DeviceId, ms(t0.Add(time.Hour)), true)
 	// an unclaim of another episode leaves the marker
-	if err = store.Unclaim(ctx, a, ms(t0)); err != nil {
+	if err = store.Unclaim(ctx, a.DeviceId, ms(t0)); err != nil {
 		t.Fatal(err)
 	}
-	claim(a, ms(t0.Add(time.Hour)), false)
-	if err = store.Unclaim(ctx, a, ms(t0.Add(time.Hour))); err != nil {
+	claim(a.DeviceId, ms(t0.Add(time.Hour)), false)
+	if err = store.Unclaim(ctx, a.DeviceId, ms(t0.Add(time.Hour))); err != nil {
 		t.Fatal(err)
 	}
-	claim(a, ms(t0.Add(time.Hour)), true)
+	claim(a.DeviceId, ms(t0.Add(time.Hour)), true)
 
-	if err = store.Forget(ctx, map[silencePair]bool{a: true, c: true}); err != nil {
+	// a device keeps its marker while one of its pairs is kept
+	if err = store.Forget(ctx, map[silencePair]bool{a2: true, c: true}); err != nil {
 		t.Fatal(err)
 	}
-	expectReceipts(map[silencePair]time.Time{a: ms(t0), c: ms(t0.Add(time.Minute))})
-	claim(a, ms(t0.Add(time.Hour)), false)
-	claim(b, ms(t0), true)
+	expectReceipts(map[silencePair]silenceRecord{a2: at(t0), c: {since: ms(t0.Add(time.Minute)), partition: 3, hasPartition: true}})
+	claim(a.DeviceId, ms(t0.Add(time.Hour)), false)
+	claim(b.DeviceId, ms(t0), true)
+	if err = store.Init(ctx, []silencePair{b}, t0); err != nil {
+		t.Fatal(err)
+	}
+	records, err := store.LastReceipts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if records[b].hasPartition {
+		t.Error("expected the partition of a forgotten pair to be gone")
+	}
 
 	// nothing left to forget, and nothing to init, are no errors
 	if err = store.Forget(ctx, nil); err != nil {
@@ -123,5 +149,5 @@ func TestValkeySilenceStore(t *testing.T) {
 	if err = store.Init(ctx, nil, t0); err != nil {
 		t.Fatal(err)
 	}
-	expectReceipts(map[silencePair]time.Time{})
+	expectReceipts(map[silencePair]silenceRecord{})
 }

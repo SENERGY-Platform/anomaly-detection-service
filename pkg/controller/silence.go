@@ -41,26 +41,41 @@ type silencePair struct {
 	ServiceId string
 }
 
-// silenceStore persists, per pair, the last receipt and the episode that has been reported.
-// An episode is identified by the last receipt it started from, so a new value ends it without
-// a write: the reported marker simply no longer matches.
+// silenceRecord is the stored state of a pair: its last receipt and, once a value of it has been
+// consumed, the Kafka partition its values arrive on.
+type silenceRecord struct {
+	since        time.Time
+	partition    int
+	hasPartition bool
+}
+
+// silenceStore persists, per pair, the last receipt and its partition, and per device the episode
+// that has been reported. An episode is identified by the last receipt it started from, so a new
+// value ends it without a write: the reported marker simply no longer matches.
 type silenceStore interface {
 	// Seen raises the last receipt of the pair to t and never lowers it.
 	Seen(ctx context.Context, pair silencePair, t time.Time) error
+	// SetPartition records the partition the values of the pair arrive on.
+	SetPartition(ctx context.Context, pair silencePair, partition int) error
 	// Init sets the last receipt of each pair that has none to t.
 	Init(ctx context.Context, pairs []silencePair, t time.Time) error
-	// LastReceipts returns every stored last receipt, at millisecond precision.
-	LastReceipts(ctx context.Context) (map[silencePair]time.Time, error)
-	// Claim marks the episode since as reported and returns false if it already was.
-	Claim(ctx context.Context, pair silencePair, since time.Time) (bool, error)
+	// LastReceipts returns every stored pair, its last receipt at millisecond precision.
+	LastReceipts(ctx context.Context) (map[silencePair]silenceRecord, error)
+	// Claim marks the episode since of the device as reported and returns false if it already was.
+	Claim(ctx context.Context, deviceId string, since time.Time) (bool, error)
 	// Unclaim removes the marker of the episode since, if it is still the stored one.
-	Unclaim(ctx context.Context, pair silencePair, since time.Time) error
-	// Forget removes every pair that is not in keep.
+	Unclaim(ctx context.Context, deviceId string, since time.Time) error
+	// Forget removes every pair that is not in keep, and the markers of devices without one.
 	Forget(ctx context.Context, keep map[silencePair]bool) error
 }
 
-// silenceWatch reports device services whose last receipt is older than the device's max age.
-// Only devices that carry a valid max age attribute are watched.
+type topicPartition struct {
+	topic     string
+	partition int
+}
+
+// silenceWatch reports devices with a service whose last receipt is older than the device's max
+// age. Only devices that carry a valid max age attribute are watched.
 type silenceWatch struct {
 	store   silenceStore
 	report  func(pair silencePair, since time.Time, now time.Time) error
@@ -70,9 +85,14 @@ type silenceWatch struct {
 
 	mux     sync.RWMutex
 	targets map[silencePair]time.Duration
-	// watermarks holds, per topic, the newest receipt consumed since start. It tells a silent
-	// device apart from a backlog this process has not consumed yet.
-	watermarks map[string]time.Time
+	// watermarks holds, per partition, the newest receipt consumed since start. It tells a silent
+	// device apart from a backlog of its partition this process has not consumed yet.
+	watermarks map[topicPartition]time.Time
+	// newest is the newest receipt consumed since start on any partition. When it is older than a
+	// max age, consumption has stalled and every device would look silent.
+	newest time.Time
+	// partitions holds the partition last stored per pair, so it is written only when it changes
+	partitions map[silencePair]int
 	// invalid holds the attribute values already logged as invalid, per device
 	invalid map[string]string
 }
@@ -85,7 +105,8 @@ func newSilenceWatch(store silenceStore, report func(pair silencePair, since tim
 		logger:     logger,
 		started:    now(),
 		targets:    map[silencePair]time.Duration{},
-		watermarks: map[string]time.Time{},
+		watermarks: map[topicPartition]time.Time{},
+		partitions: map[silencePair]int{},
 		invalid:    map[string]string{},
 	}
 }
@@ -99,14 +120,23 @@ func (this *silenceWatch) receiptTime(t time.Time) time.Time {
 }
 
 // observe records a consumed message. Only messages that carry a value count as a receipt, but
-// every message on a topic shows how far its consumption has progressed.
-func (this *silenceWatch) observe(topic string, pair silencePair, t time.Time, receipt bool) {
+// every message shows how far the consumption of its partition has progressed.
+func (this *silenceWatch) observe(topic string, partition int, pair silencePair, t time.Time, receipt bool) {
 	t = this.receiptTime(t)
 	this.mux.Lock()
-	if t.After(this.watermarks[topic]) {
-		this.watermarks[topic] = t
+	key := topicPartition{topic: topic, partition: partition}
+	if t.After(this.watermarks[key]) {
+		this.watermarks[key] = t
+	}
+	if t.After(this.newest) {
+		this.newest = t
 	}
 	_, watched := this.targets[pair]
+	known, hasKnown := this.partitions[pair]
+	newPartition := watched && receipt && (!hasKnown || known != partition)
+	if newPartition {
+		this.partitions[pair] = partition
+	}
 	this.mux.Unlock()
 	if !watched || !receipt {
 		return
@@ -116,6 +146,14 @@ func (this *silenceWatch) observe(topic string, pair silencePair, t time.Time, r
 	// a lost update is corrected by the next value of the pair, so it does not fail the message
 	if err := this.store.Seen(ctx, pair, t); err != nil {
 		this.logger.Error("unable to store last receipt", "device_id", pair.DeviceId, "service_id", pair.ServiceId, "error", err)
+	}
+	if newPartition {
+		if err := this.store.SetPartition(ctx, pair, partition); err != nil {
+			this.mux.Lock()
+			delete(this.partitions, pair)
+			this.mux.Unlock()
+			this.logger.Error("unable to store partition", "device_id", pair.DeviceId, "service_id", pair.ServiceId, "error", err)
+		}
 	}
 }
 
@@ -141,19 +179,24 @@ func (this *silenceWatch) setTargets(targets map[silencePair]time.Duration) {
 	}
 	this.mux.Lock()
 	this.targets = targets
+	for pair := range this.partitions {
+		if !keep[pair] {
+			delete(this.partitions, pair)
+		}
+	}
 	this.mux.Unlock()
 }
 
-func (this *silenceWatch) maxAge(pair silencePair) (time.Duration, bool) {
-	this.mux.RLock()
-	defer this.mux.RUnlock()
-	maxAge, ok := this.targets[pair]
-	return maxAge, ok
+// silenceCandidate is the silent pair of a device with the oldest last receipt.
+type silenceCandidate struct {
+	pair   silencePair
+	record silenceRecord
+	maxAge time.Duration
 }
 
-// sweep reports every watched pair that has been silent for longer than its max age, once per
-// episode. A pair is only judged once this process has consumed its topic past the deadline,
-// or has run for the max age: before that, values may still be waiting in a backlog.
+// sweep reports every watched device with a service that has been silent for longer than the
+// max age, once per device and episode. The episode is the oldest last receipt among its silent
+// services, so services that stop together raise one report.
 func (this *silenceWatch) sweep() {
 	now := this.now()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -164,37 +207,51 @@ func (this *silenceWatch) sweep() {
 		return
 	}
 	this.mux.RLock()
-	targets := make([]silencePair, 0, len(this.targets))
-	for pair := range this.targets {
-		targets = append(targets, pair)
+	targets := make(map[silencePair]time.Duration, len(this.targets))
+	for pair, maxAge := range this.targets {
+		targets[pair] = maxAge
 	}
 	this.mux.RUnlock()
-	slices.SortFunc(targets, func(a, b silencePair) int {
-		return strings.Compare(a.DeviceId+"\x00"+a.ServiceId, b.DeviceId+"\x00"+b.ServiceId)
-	})
 
 	missing := []silencePair{}
-	for _, pair := range targets {
-		since, ok := receipts[pair]
+	oldest := map[string]silenceCandidate{}
+	for pair, maxAge := range targets {
+		record, ok := receipts[pair]
 		if !ok {
 			missing = append(missing, pair)
 			continue
 		}
-		// re-read per pair, so a device deselected during the sweep is not reported
-		maxAge, watched := this.maxAge(pair)
-		if !watched || now.Sub(since) <= maxAge {
+		if now.Sub(record.since) <= maxAge {
 			continue
 		}
-		deadline := since.Add(maxAge)
+		known, ok := oldest[pair.DeviceId]
+		if !ok || record.since.Before(known.record.since) || (record.since.Equal(known.record.since) && pair.ServiceId < known.pair.ServiceId) {
+			oldest[pair.DeviceId] = silenceCandidate{pair: pair, record: record, maxAge: maxAge}
+		}
+	}
+
+	deviceIds := make([]string, 0, len(oldest))
+	for deviceId := range oldest {
+		deviceIds = append(deviceIds, deviceId)
+	}
+	slices.Sort(deviceIds)
+	stalled := 0
+	for _, deviceId := range deviceIds {
+		candidate := oldest[deviceId]
+		switch this.judge(candidate, now) {
+		case verdictStalled:
+			stalled++
+		case verdictReport:
+			if err = this.reportOnce(candidate.pair, candidate.record.since, now); err != nil {
+				this.logger.Error("unable to report silence", "device_id", candidate.pair.DeviceId, "service_id", candidate.pair.ServiceId, "error", err)
+			}
+		}
+	}
+	if stalled > 0 {
 		this.mux.RLock()
-		consumedPast := !this.watermarks[model.ServiceIdToTopic(pair.ServiceId)].Before(deadline)
+		newest := this.newest
 		this.mux.RUnlock()
-		if !consumedPast && now.Sub(this.started) < maxAge {
-			continue
-		}
-		if err = this.reportOnce(pair, since, now); err != nil {
-			this.logger.Error("unable to report silence", "device_id", pair.DeviceId, "service_id", pair.ServiceId, "error", err)
-		}
+		this.logger.Warn("consumption has stalled, silence not reported", "devices", stalled, "newest_receipt", newest)
 	}
 	// a store that lost its data starts the clocks again instead of reporting nothing forever
 	if len(missing) > 0 {
@@ -206,13 +263,50 @@ func (this *silenceWatch) sweep() {
 	}
 }
 
+type silenceVerdict int
+
+const (
+	verdictWait silenceVerdict = iota
+	verdictStalled
+	verdictReport
+)
+
+// judge decides whether a pair that is silent by its last receipt is reported now.
+//
+// A stall of the consumer would make every device look silent, so nothing is reported while the
+// newest receipt consumed on any partition is older than the max age. After a restart, values
+// received during the downtime may still wait in the pair's partition, so the pair is only
+// reported once that partition has been consumed past its deadline, or once this process has run
+// for the max age, which also covers a partition that carries no other device.
+func (this *silenceWatch) judge(candidate silenceCandidate, now time.Time) silenceVerdict {
+	this.mux.RLock()
+	defer this.mux.RUnlock()
+	// re-read, so a device deselected during the sweep is not reported
+	if _, watched := this.targets[candidate.pair]; !watched {
+		return verdictWait
+	}
+	if now.Sub(this.newest) > candidate.maxAge {
+		return verdictStalled
+	}
+	deadline := candidate.record.since.Add(candidate.maxAge)
+	consumedPast := false
+	if candidate.record.hasPartition {
+		watermark := this.watermarks[topicPartition{topic: model.ServiceIdToTopic(candidate.pair.ServiceId), partition: candidate.record.partition}]
+		consumedPast = !watermark.Before(deadline)
+	}
+	if !consumedPast && now.Sub(this.started) < candidate.maxAge {
+		return verdictWait
+	}
+	return verdictReport
+}
+
 // reportOnce reports the episode unless it already has been. The marker is set first, so two
 // sweeps cannot both report, and removed again if the report fails, so the next sweep retries.
 // The notifier drops the repeat if the failed report reached it after all.
 func (this *silenceWatch) reportOnce(pair silencePair, since time.Time, now time.Time) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	claimed, err := this.store.Claim(ctx, pair, since)
+	claimed, err := this.store.Claim(ctx, pair.DeviceId, since)
 	if err != nil || !claimed {
 		return err
 	}
@@ -220,7 +314,7 @@ func (this *silenceWatch) reportOnce(pair silencePair, since time.Time, now time
 	if err != nil {
 		unclaimCtx, unclaimCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer unclaimCancel()
-		return errors.Join(err, this.store.Unclaim(unclaimCtx, pair, since))
+		return errors.Join(err, this.store.Unclaim(unclaimCtx, pair.DeviceId, since))
 	}
 	return nil
 }

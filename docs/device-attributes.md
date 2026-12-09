@@ -31,8 +31,8 @@ without feed-in reads zero there by nature.
 ## anomaly-detector/silence-max-age
 
 Opts the device into the silence check, the only detector that runs without a message: a device
-service is reported when nothing has arrived for longer than this Go duration, for example `2h`
-or `90m`.
+is reported when one of its watched services has received nothing for longer than this Go
+duration, for example `2h` or `90m`.
 
 - **Opt-in.** Without the attribute the device is not checked. Devices that report hourly or
   daily would raise false alarms under any common default.
@@ -41,9 +41,12 @@ or `90m`.
 - **Time base** is the Kafka message time, the time the platform received the message, as for
   all other detectors. A message carrying a correction does not count, and a time ahead of this
   service's clock counts as now.
-- **Once per episode.** A silence is reported once, as detector `silence_anom` with the
-  description `No value received since <time> UTC.` The next value ends the episode, and a later
-  silence is reported again. There is no recovery notification.
+- **Once per device and episode.** A silence is reported once, as detector `silence_anom` with
+  the description `No value received since <time> UTC.` The episode and the stored service are
+  those of the silent service with the oldest last receipt, so services that stop together raise
+  one report. A service falling silent while another one already is belongs to the same episode.
+  When the oldest one sends again, a remaining silence is a new episode and is reported. There is
+  no recovery notification.
 - **Exclusion.** `silence_anom` in `anomaly-detector/exclude` switches the check off as well.
 
 ### When the clock starts
@@ -54,14 +57,32 @@ A device that stops being watched is forgotten and starts afresh if it is watche
 
 ### State and restarts
 
-Valkey holds the last receipt per device and service (sorted set `silence_last_receipt`, unix
-milliseconds) and the episode already reported (hash `silence_reported`). A restart therefore
-neither hides an ongoing silence nor reports a reported one again.
+Valkey holds, per device and service, the last receipt (sorted set `silence_last_receipt`, unix
+milliseconds) and the Kafka partition its values arrive on (hash `silence_partition`), and per
+device the episode already reported (hash `silence_reported`). A restart therefore neither hides
+an ongoing silence nor reports a reported one again.
 
-After a restart, values received while the service was down may still wait in Kafka. A service
-is therefore only reported once a message of the same topic received after its deadline has been
-consumed, or once the service has been running for the max age. Topics with several partitions
-can still let a device through early when its partition lags behind the others.
+After a restart, values received while the service was down may still wait in Kafka. A service is
+therefore only reported once a message received after its deadline has been consumed from its own
+partition, or once the service has been running for the max age. The second rule covers a
+partition that carries no other device, and a service that has never sent since it was watched,
+whose partition is unknown. A backlog that takes longer than the max age to consume can still
+cause false reports.
+
+### Stalled consumption
+
+While the newest message consumed on any partition is older than the max age, nothing is reported
+and a warning `consumption has stalled, silence not reported` is logged per sweep. A broker outage
+or a hanging rebalance would otherwise make every watched device look silent at once. This also
+holds right after a start until the first message has been consumed.
+
+### Known limits
+
+- **Valkey restored from an older state** brings back older last receipts. Watched services then
+  look silent since that state and can be reported falsely once.
+- **Device-selection lists at most 1000 devices per query.** Devices beyond that are not selected
+  and not watched. When the listing shifts and they are selected later, their clocks start only
+  then, which delays a report.
 
 ### Configuration
 

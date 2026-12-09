@@ -29,7 +29,10 @@ const (
 	// silenceReceiptKey is a sorted set: member is the pair, score the last receipt in unix
 	// milliseconds, which a float64 holds exactly.
 	silenceReceiptKey = "silence_last_receipt"
-	// silenceReportedKey is a hash: field is the pair, value the last receipt of the reported episode.
+	// silencePartitionKey is a hash: field is the pair, value the Kafka partition of its values.
+	silencePartitionKey = "silence_partition"
+	// silenceReportedKey is a hash: field is the device id, value the last receipt the reported
+	// episode started from.
 	silenceReportedKey = "silence_reported"
 )
 
@@ -78,6 +81,11 @@ func (this *valkeySilenceStore) Seen(ctx context.Context, pair silencePair, t ti
 	return this.client.Do(ctx, cmd).Error()
 }
 
+func (this *valkeySilenceStore) SetPartition(ctx context.Context, pair silencePair, partition int) error {
+	cmd := this.client.B().Hset().Key(silencePartitionKey).FieldValue().FieldValue(silenceMember(pair), strconv.Itoa(partition)).Build()
+	return this.client.Do(ctx, cmd).Error()
+}
+
 func (this *valkeySilenceStore) Init(ctx context.Context, pairs []silencePair, t time.Time) error {
 	if len(pairs) == 0 {
 		return nil
@@ -89,58 +97,84 @@ func (this *valkeySilenceStore) Init(ctx context.Context, pairs []silencePair, t
 	return this.client.Do(ctx, cmd.Build()).Error()
 }
 
-func (this *valkeySilenceStore) LastReceipts(ctx context.Context) (map[silencePair]time.Time, error) {
+func (this *valkeySilenceStore) LastReceipts(ctx context.Context) (map[silencePair]silenceRecord, error) {
 	scores, err := this.client.Do(ctx, this.client.B().Zrange().Key(silenceReceiptKey).Min("0").Max("-1").Withscores().Build()).AsZScores()
 	if err != nil {
 		return nil, err
 	}
-	result := make(map[silencePair]time.Time, len(scores))
+	partitions, err := this.client.Do(ctx, this.client.B().Hgetall().Key(silencePartitionKey).Build()).AsStrMap()
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[silencePair]silenceRecord, len(scores))
 	for _, score := range scores {
 		// a member this service did not write is skipped here and removed by Forget
 		pair, err := parseSilenceMember(score.Member)
 		if err != nil {
 			continue
 		}
-		result[pair] = time.UnixMilli(int64(score.Score)).UTC()
+		record := silenceRecord{since: time.UnixMilli(int64(score.Score)).UTC()}
+		if raw, ok := partitions[score.Member]; ok {
+			if partition, err := strconv.Atoi(raw); err == nil {
+				record.partition, record.hasPartition = partition, true
+			}
+		}
+		result[pair] = record
 	}
 	return result, nil
 }
 
-func (this *valkeySilenceStore) Claim(ctx context.Context, pair silencePair, since time.Time) (bool, error) {
-	claimed, err := claimScript.Exec(ctx, this.client, []string{silenceReportedKey}, []string{silenceMember(pair), silenceEpisode(since)}).AsInt64()
+func (this *valkeySilenceStore) Claim(ctx context.Context, deviceId string, since time.Time) (bool, error) {
+	claimed, err := claimScript.Exec(ctx, this.client, []string{silenceReportedKey}, []string{deviceId, silenceEpisode(since)}).AsInt64()
 	return claimed == 1, err
 }
 
-func (this *valkeySilenceStore) Unclaim(ctx context.Context, pair silencePair, since time.Time) error {
-	return unclaimScript.Exec(ctx, this.client, []string{silenceReportedKey}, []string{silenceMember(pair), silenceEpisode(since)}).Error()
+func (this *valkeySilenceStore) Unclaim(ctx context.Context, deviceId string, since time.Time) error {
+	return unclaimScript.Exec(ctx, this.client, []string{silenceReportedKey}, []string{deviceId, silenceEpisode(since)}).Error()
 }
 
 func (this *valkeySilenceStore) Forget(ctx context.Context, keep map[silencePair]bool) error {
-	members, err := this.client.Do(ctx, this.client.B().Zrange().Key(silenceReceiptKey).Min("0").Max("-1").Build()).AsStrSlice()
-	if err != nil {
-		return err
+	keepDevices := map[string]bool{}
+	for pair := range keep {
+		keepDevices[pair.DeviceId] = true
 	}
-	fields, err := this.client.Do(ctx, this.client.B().Hkeys().Key(silenceReportedKey).Build()).AsStrSlice()
-	if err != nil {
-		return err
+	keepMember := func(member string) bool {
+		pair, err := parseSilenceMember(member)
+		return err == nil && keep[pair]
 	}
-	forget := func(list []string) (result []string) {
-		for _, member := range list {
-			pair, err := parseSilenceMember(member)
-			if err != nil || !keep[pair] {
-				result = append(result, member)
+	keepDevice := func(deviceId string) bool {
+		return keepDevices[deviceId]
+	}
+	remove := func(list []string, kept func(string) bool) (result []string) {
+		for _, entry := range list {
+			if !kept(entry) {
+				result = append(result, entry)
 			}
 		}
 		return result
 	}
-	if remove := forget(members); len(remove) > 0 {
-		if err = this.client.Do(ctx, this.client.B().Zrem().Key(silenceReceiptKey).Member(remove...).Build()).Error(); err != nil {
+
+	members, err := this.client.Do(ctx, this.client.B().Zrange().Key(silenceReceiptKey).Min("0").Max("-1").Build()).AsStrSlice()
+	if err != nil {
+		return err
+	}
+	if list := remove(members, keepMember); len(list) > 0 {
+		if err = this.client.Do(ctx, this.client.B().Zrem().Key(silenceReceiptKey).Member(list...).Build()).Error(); err != nil {
 			return err
 		}
 	}
-	if remove := forget(fields); len(remove) > 0 {
-		if err = this.client.Do(ctx, this.client.B().Hdel().Key(silenceReportedKey).Field(remove...).Build()).Error(); err != nil {
+	for _, hash := range []struct {
+		key  string
+		kept func(string) bool
+	}{{silencePartitionKey, keepMember}, {silenceReportedKey, keepDevice}} {
+		fields, err := this.client.Do(ctx, this.client.B().Hkeys().Key(hash.key).Build()).AsStrSlice()
+		if err != nil {
 			return err
+		}
+		if list := remove(fields, hash.kept); len(list) > 0 {
+			if err = this.client.Do(ctx, this.client.B().Hdel().Key(hash.key).Field(list...).Build()).Error(); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

@@ -88,6 +88,7 @@ func StartKafkaLastOffsetConsumerGroup(ctx context.Context, wg *sync.WaitGroup, 
 				err = retry(func() error {
 					return listener(model.ConsumerMessage{
 						Topic:     topic,
+						Partition: m.Partition,
 						Message:   m.Value,
 						Timestamp: m.Time,
 					})

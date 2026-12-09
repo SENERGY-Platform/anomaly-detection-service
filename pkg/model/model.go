@@ -35,6 +35,7 @@ type EventMessage struct {
 
 type ConsumerMessage struct {
 	Topic     string    `json:"topic"`
+	Partition int       `json:"partition"`
 	Message   []byte    `json:"message"`
 	Timestamp time.Time `json:"timestamp"`
 }

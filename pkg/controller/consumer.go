@@ -59,7 +59,7 @@ func (this *Controller) HandleConsumerMessage(msg model.ConsumerMessage) (err er
 	isCorrection := len(envelope.Correction) > 0
 	if this.silence != nil {
 		// a correction rewrites an earlier value, the device has not sent anything new
-		this.silence.observe(msg.Topic, silencePair{DeviceId: envelope.DeviceId, ServiceId: envelope.ServiceId}, timestamp, !isCorrection)
+		this.silence.observe(msg.Topic, msg.Partition, silencePair{DeviceId: envelope.DeviceId, ServiceId: envelope.ServiceId}, timestamp, !isCorrection)
 	}
 	if isCorrection {
 		this.config.GetLogger().Debug("skipping correction, models do not take corrections", "device_id", envelope.DeviceId, "service_id", envelope.ServiceId)
