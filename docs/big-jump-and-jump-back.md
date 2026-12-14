@@ -76,9 +76,12 @@ most.
   `P_max`, while a lasting change of the load is learned within a few windows.
 - A falling reading (`d_i < 0`: a reset, or messages processed out of order) is neither tested
   nor learned. A new window starts there.
-- Messages are tested once 100 windows of the last 7 days are known. At 40 W and a resolution of
-  1 Wh, a window lasts about 15 minutes, so the learning phase takes about a day and at most
-  50 hours.
+- Messages are tested once 100 windows of the last 7 days are known and learning has lasted
+  7 days. The windows alone are not enough: a meter read once a minute closes a window with
+  every message and knows 100 of them after two hours, all of one load. Such a meter, having
+  lost its state on a Sunday, reported the start of work on Monday as five big jumps.
+- Learning starts with the first closed window, and again with the first one after all others
+  left the horizon.
 
 ### Constants
 
@@ -94,6 +97,7 @@ calibrated on real data.
 | `bigJumpPowerFactor` | 1.5 | `P_max` is this factor times the quantile |
 | `bigJumpAllowanceSteps` | 2 | rounding allowance in steps |
 | `bigJumpMinWindows` | 100 | learning phase, in windows within the horizon |
+| `bigJumpMinLearning` | 7 days | learning phase, in time since learning started, so that working days and weekend are both seen |
 | `bigJumpMaxWindows` | 5000 | most windows stored per meter |
 | `bigJumpTolerance` | 1e-9 | relative difference below which two readings count as equal, so float noise does not shrink `q̂` |
 
@@ -103,8 +107,9 @@ Per handler, device and service, the handler store keeps
 `handlerstore_<handler>_<device>_<service>_state`, read and written for every message, and
 `…_windows`, read and written when a window closes. The handler name is part of the key because
 the consumption and the feed-in handler read different registers of the same service. If the
-state is lost, the meter goes through the learning phase again. Keys starting with
-`handlerstore_big_jump_<device>` were shared by all big_jump handlers and are no longer read,
+state is lost, the meter goes through the learning phase again. A state without the start of
+learning (`since`), written before that field existed, takes it from the oldest window still
+stored. Keys starting with `handlerstore_big_jump_<device>` were shared by all big_jump handlers and are no longer read,
 nor are `…_mean`, `…_stddev` and `…_num_datepoints` of the earlier test.
 
 ### Known limits
@@ -247,7 +252,9 @@ is a few kB in Valkey per device and service, and the first report comes after 1
 
 ## After a rollout
 
-big_jump learns from scratch: for about one to two days per meter it reports nothing.
+big_jump keeps what it learned. A meter whose oldest stored window is younger than 7 days
+reports nothing until it is that old, and a meter that stores fewer than 7 days of windows (see
+Known limits) waits until 7 days after its oldest stored window.
 jump_back keeps its buffers. Their first reading after the rollout is taken without a time
 check, as before.
 zero_reading reports nothing until 100 messages per meter are buffered.

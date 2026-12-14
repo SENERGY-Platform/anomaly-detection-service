@@ -119,13 +119,13 @@ func feed(t *testing.T, store Store, previous reading, readings ...reading) (ala
 	return alarms
 }
 
-// learnedPlug returns a store that has learned two days of a simulated plug with the given loads
-// (in watts), which is well past the learning phase, and the last reading.
+// learnedPlug returns a store that has learned eight days of a simulated plug with the given
+// loads (in watts), which is past the learning phase, and the last reading.
 func learnedPlug(t *testing.T, powers ...float64) (*jsonStore, reading) {
 	t.Helper()
 	store := &jsonStore{}
 	start := reading{at: testStart, value: 33.0}
-	readings := meterReadings(1, start, 48*time.Hour, powers...)
+	readings := meterReadings(1, start, 8*24*time.Hour, powers...)
 	if alarms := feed(t, store, start, readings...); len(alarms) > 0 {
 		t.Fatalf("learning the plug raised %v alarms, the first at %v", len(alarms), alarms[0])
 	}
@@ -280,5 +280,51 @@ func TestBigJumpHandler_HandlersOfOneServiceKeepTheirOwnState(t *testing.T) {
 				t.Fatalf("%v reported a big jump at %v", register.handler, at)
 			}
 		}
+	}
+}
+
+// minuteReadings simulates a meter read once a minute that counts perHour kWh an hour.
+func minuteReadings(from reading, duration time.Duration, perHour float64) (result []reading) {
+	energy := from.value
+	for at := from.at.Add(time.Minute); !at.After(from.at.Add(duration)); at = at.Add(time.Minute) {
+		energy += perHour / 60
+		result = append(result, reading{at: at, value: math.Floor(energy*1000) / 1000})
+	}
+	return result
+}
+
+// Observed on a meter read once a minute after its state was lost on a Sunday: a window closed
+// every minute, so 100 windows were known within hours, and the start of work on Monday was
+// reported as five big jumps.
+func TestBigJumpHandler_LoadOfAWorkingDayAfterALearnedWeekendIsNoBigJump(t *testing.T) {
+	store := &jsonStore{}
+	start := reading{at: testStart, value: 371000}
+	weekend := minuteReadings(start, 28*time.Hour, 12)
+	monday := minuteReadings(weekend[len(weekend)-1], 8*time.Hour, 150)
+	if alarms := feed(t, store, start, append(weekend, monday...)...); len(alarms) > 0 {
+		t.Errorf("%v big jumps reported, the first at %v", len(alarms), alarms[0])
+	}
+}
+
+// A state written before learning had a start takes it from the oldest window still stored,
+// so a rollout does not make a learned meter start over.
+func TestBigJumpHandler_StateWithoutStartOfLearningKeepsWhatItLearned(t *testing.T) {
+	store, last := learnedPlug(t, 40, 40, 95)
+	key := Context{DeviceId: "test-device", ServiceId: "test-service"}.PrepareKey("", "state")
+	state := map[string]interface{}{}
+	if exists, err := store.Get(key, &state); err != nil || !exists {
+		t.Fatalf("no state under %v: %v", key, err)
+	}
+	delete(state, "since")
+	if err := store.Set(key, state); err != nil {
+		t.Fatal(err)
+	}
+	readings := meterReadings(7, last, time.Hour, 40)
+	if alarms := feed(t, store, last, readings...); len(alarms) > 0 {
+		t.Fatalf("reported %v", alarms[0])
+	}
+	last = readings[len(readings)-1]
+	if alarms := feed(t, store, last, after(last, 60*time.Second, 0.05)); len(alarms) != 1 {
+		t.Errorf("50 Wh in 60 s not reported as big jump")
 	}
 }
