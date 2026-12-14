@@ -61,7 +61,8 @@ func init() {
 // resolution is the smallest increase seen so far, the step the meter rounds to; the allowance
 // covers the rounding of both readings. powerLimit is bigJumpPowerFactor times the
 // bigJumpQuantile quantile of the mean power ("power" stands for counting speed, of any unit)
-// of the windows closed within the last bigJumpHorizon.
+// of the windows closed within the last bigJumpHorizon. Nothing is reported during the first
+// bigJumpMinLearning after learning started.
 // A window starts at a reading and closes with the first reading at least bigJumpWindowSteps
 // steps or bigJumpMaxWindow later, so rounding changes its mean power by about
 // 1/bigJumpWindowSteps at most. Every window is learned, jumps included: the quantile keeps a
@@ -80,9 +81,12 @@ const (
 	bigJumpQuantile       = 0.99
 	bigJumpPowerFactor    = 1.5
 	bigJumpAllowanceSteps = 2
-	// bigJumpMinWindows is the learning phase: readings are tested once this many windows
-	// within the horizon are known
+	// bigJumpMinWindows and bigJumpMinLearning are the learning phase: readings are tested once
+	// this many windows within the horizon are known and learning has lasted this long
 	bigJumpMinWindows = 100
+	// a week, so that working days and weekend are both learned. A meter that closes a window
+	// every minute would otherwise count as learned after two hours of one load.
+	bigJumpMinLearning = 7 * 24 * time.Hour
 	// bigJumpMaxWindows bounds the stored windows of a meter whose windows close every few seconds
 	bigJumpMaxWindows = 5000
 	// bigJumpTolerance is the relative difference below which two readings count as equal,
@@ -99,6 +103,9 @@ type bigJumpState struct {
 	Resolution  float64 `json:"resolution"`  // 0 until the first increase
 	PowerLimit  float64 `json:"power_limit"` // per second, as of the last closed window
 	Windows     int     `json:"windows"`     // windows within the horizon, as of the last closed window
+	// Since is when learning started: the end of the first window, or of the first one after
+	// all others left the horizon. 0 in a state written before this field existed.
+	Since float64 `json:"since"`
 }
 
 // bigJumpWindow is stored for every closed window
@@ -140,7 +147,7 @@ func (this BigJumpHandler) Handle(context Context, values []interface{}) (anomal
 	}
 
 	limit := 0.0
-	if state.Windows >= bigJumpMinWindows {
+	if state.Windows >= bigJumpMinWindows && state.Since > 0 && now-state.Since >= bigJumpMinLearning.Seconds() {
 		limit = state.PowerLimit*elapsed + bigJumpAllowanceSteps*state.Resolution
 		anomaly = increment > limit+tolerance
 	}
@@ -150,9 +157,14 @@ func (this BigJumpHandler) Handle(context Context, values []interface{}) (anomal
 	case increment < 0:
 		state.WindowTime, state.WindowValue = now, value
 	case windowCloses(state, now, value, tolerance):
-		state.PowerLimit, state.Windows, err = learnWindow(context, now, (value-state.WindowValue)/(now-state.WindowTime))
+		var oldest float64
+		state.PowerLimit, state.Windows, oldest, err = learnWindow(context, now, (value-state.WindowValue)/(now-state.WindowTime))
 		if err != nil {
 			return false, "", err
+		}
+		// a state without Since takes the oldest window still stored
+		if state.Since == 0 || state.Windows == 1 {
+			state.Since = oldest
 		}
 		state.WindowTime, state.WindowValue = now, value
 	}
@@ -179,13 +191,13 @@ func windowCloses(state bigJumpState, now float64, value float64, tolerance floa
 }
 
 // learnWindow stores the mean power of a closed window, forgets the windows outside the horizon,
-// and returns the power limit and the number of windows it rests on
-func learnWindow(context Context, end float64, power float64) (powerLimit float64, windows int, err error) {
+// and returns the power limit, the number of windows it rests on and the end of the oldest of them
+func learnWindow(context Context, end float64, power float64) (powerLimit float64, windows int, oldest float64, err error) {
 	key := context.PrepareKey(context.HandlerName, "windows")
 	known := []bigJumpWindow{}
 	_, err = context.Store.Get(key, &known)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	known = append(known, bigJumpWindow{End: end, Power: power})
 	horizonStart := end - bigJumpHorizon.Seconds()
@@ -197,7 +209,7 @@ func learnWindow(context Context, end float64, power float64) (powerLimit float6
 	}
 	err = context.Store.Set(key, known)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	powers := make([]float64, len(known))
 	for i, window := range known {
@@ -205,7 +217,7 @@ func learnWindow(context Context, end float64, power float64) (powerLimit float6
 	}
 	slices.Sort(powers)
 	quantile := powers[min(len(powers)-1, int(bigJumpQuantile*float64(len(powers))))]
-	return bigJumpPowerFactor * quantile, len(known), nil
+	return bigJumpPowerFactor * quantile, len(known), known[0].End, nil
 }
 
 // ExplainedByMeterSwap is true: a new meter that counts from a higher level, or a changed
