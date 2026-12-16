@@ -10,7 +10,8 @@ Hand-written notes on this service live in [docs/](docs/):
 - [How big_jump and jump_back decide](docs/big-jump-and-jump-back.md) — the time-based test for
   big jumps, its limits and the alternatives that were rejected, and when a jump back is reported.
 - [Device attributes and the silence check](docs/device-attributes.md) — excluding detectors
-  for a single device, and reporting a device service that has stopped sending.
+  for a single device, reporting a device service that has stopped sending, and the stuck,
+  over_capacity and quiet_hours detectors configured per device.
 - [Meter swaps do not raise jump_back or big_jump](docs/meter-swaps.md) — how a swap recorded
   on a meter thing explains a finding, and the `METER_SWAP_WINDOW` setting.
 

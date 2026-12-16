@@ -40,7 +40,7 @@ func TestNewerValuesOnlyHandlers(t *testing.T) {
 	for _, entry := range handler.Registry.List() {
 		newerOnly, ok := entry.Handler.(handler.NewerValuesOnly)
 		got[entry.Name] = ok && newerOnly.TakesNewerValuesOnly()
-		want[entry.Name] = strings.HasPrefix(entry.Name, "jump_back_")
+		want[entry.Name] = strings.HasPrefix(entry.Name, "jump_back_") || strings.HasPrefix(entry.Name, "stuck_") || strings.HasPrefix(entry.Name, "over_capacity_")
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("expected %v, got %v", want, got)

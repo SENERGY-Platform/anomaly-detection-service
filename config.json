@@ -29,6 +29,10 @@
     "api_access_log": true,
     "silence_sweep_interval": "5m",
     "meter_swap_window": "2h",
+    "stuck_hours_attribute": "maintenance/stuck-hours",
+    "max_per_hour_attribute": "maintenance/max-per-hour",
+    "quiet_hours_attribute": "maintenance/quiet-hours",
+    "local_timezone": "Europe/Berlin",
 
     "log_level": "info"
 }

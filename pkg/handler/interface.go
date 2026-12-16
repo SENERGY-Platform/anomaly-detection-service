@@ -18,6 +18,9 @@ package handler
 
 import (
 	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -53,6 +56,43 @@ type Context struct {
 	Store       Store
 	// Time is when the platform received the newest value, not when the device measured it
 	Time time.Time
+	// Attributes are the device's attributes as of the last register load, the last value
+	// winning for a repeated key.
+	Attributes map[string]string
+	Settings   Settings
+}
+
+// Settings is the service configuration handlers read device attributes and local time by.
+type Settings struct {
+	// Location is where quiet hours and the heating season are read. UTC when nil.
+	Location      *time.Location
+	StuckHoursKey string
+	MaxPerHourKey string
+	QuietHoursKey string
+}
+
+func (this Settings) location() *time.Location {
+	if this.Location == nil {
+		return time.UTC
+	}
+	return this.Location
+}
+
+// attribute returns the trimmed value of a device attribute, empty values counting as absent.
+func (this Context) attribute(key string) (string, bool) {
+	value := strings.TrimSpace(this.Attributes[key])
+	return value, key != "" && value != ""
+}
+
+var invalidLogged sync.Map
+
+// logInvalidAttribute logs an unusable attribute value once per device, key and value, so a
+// device sending every minute does not fill the log.
+func (this Context) logInvalidAttribute(key string, value string) {
+	if _, seen := invalidLogged.LoadOrStore(this.DeviceId+"\x00"+key+"\x00"+value, true); seen {
+		return
+	}
+	slog.Warn("invalid device attribute, detector not applied", "handler", this.HandlerName, "device_id", this.DeviceId, "attribute", key, "value", value)
 }
 
 func (this Context) PrepareKey(handlerName string, subKey string) string {

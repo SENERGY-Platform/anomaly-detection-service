@@ -57,6 +57,10 @@ type Config struct {
 	ApiAccessLog                         bool         `json:"api_access_log" env_var:"API_ACCESS_LOG"`
 	SilenceSweepInterval                 string       `json:"silence_sweep_interval" env_var:"SILENCE_SWEEP_INTERVAL"`
 	MeterSwapWindow                      string       `json:"meter_swap_window" env_var:"METER_SWAP_WINDOW"`
+	StuckHoursAttribute                  string       `json:"stuck_hours_attribute" env_var:"STUCK_HOURS_ATTRIBUTE"`
+	MaxPerHourAttribute                  string       `json:"max_per_hour_attribute" env_var:"MAX_PER_HOUR_ATTRIBUTE"`
+	QuietHoursAttribute                  string       `json:"quiet_hours_attribute" env_var:"QUIET_HOURS_ATTRIBUTE"`
+	LocalTimezone                        string       `json:"local_timezone" env_var:"LOCAL_TIMEZONE"`
 
 	LogLevel string       `json:"log_level"`
 	logger   *slog.Logger `json:"-"`
@@ -97,6 +101,44 @@ const DefaultMeterSwapWindow = 2 * time.Hour
 // explains it. Like the sweep interval, a value that is set but invalid is an error.
 func (this *Config) GetMeterSwapWindow() (time.Duration, error) {
 	return positiveDuration("meter_swap_window", this.MeterSwapWindow, DefaultMeterSwapWindow)
+}
+
+// The defaults are the keys other consumers already read from the same devices.
+const (
+	DefaultStuckHoursAttribute = "maintenance/stuck-hours"
+	DefaultMaxPerHourAttribute = "maintenance/max-per-hour"
+	DefaultQuietHoursAttribute = "maintenance/quiet-hours"
+	DefaultLocalTimezone       = "Europe/Berlin"
+)
+
+func (this *Config) GetStuckHoursAttribute() string {
+	return valueOrDefault(this.StuckHoursAttribute, DefaultStuckHoursAttribute)
+}
+
+func (this *Config) GetMaxPerHourAttribute() string {
+	return valueOrDefault(this.MaxPerHourAttribute, DefaultMaxPerHourAttribute)
+}
+
+func (this *Config) GetQuietHoursAttribute() string {
+	return valueOrDefault(this.QuietHoursAttribute, DefaultQuietHoursAttribute)
+}
+
+// GetLocalLocation loads LocalTimezone, which quiet hours and the heating season are read in.
+// A name that is set but unknown is an error, so a typo fails at startup.
+func (this *Config) GetLocalLocation() (*time.Location, error) {
+	name := valueOrDefault(this.LocalTimezone, DefaultLocalTimezone)
+	location, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, fmt.Errorf("invalid local_timezone %q: %w", name, err)
+	}
+	return location, nil
+}
+
+func valueOrDefault(raw string, fallback string) string {
+	if strings.TrimSpace(raw) == "" {
+		return fallback
+	}
+	return strings.TrimSpace(raw)
 }
 
 func positiveDuration(name string, raw string, fallback time.Duration) (time.Duration, error) {

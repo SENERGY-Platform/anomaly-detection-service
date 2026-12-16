@@ -28,6 +28,66 @@ Typical use: a pure feed-in meter reads exactly 0 on its consumption register fo
 register itself needs no exclusion: zero_reading is not registered for it, because a meter
 without feed-in reads zero there by nature.
 
+## Per-device detectors
+
+`stuck`, `over_capacity` and `quiet_hours` run only for devices that carry their attribute (stuck
+also has a gas default). The keys are configurable and default to the ones other consumers read
+from the same devices, so a device is configured once. Like `exclude`, the values are read when
+the handler register is (re)loaded, and an invalid value is logged once per device and value and
+then counts as absent. All three are registered for electricity and heat consumption (kWh),
+electricity generation (kWh), water (litre) and gas (litre), as `stuck_anom_*`,
+`over_capacity_anom_*` and `quiet_hours_anom_*`, and can be listed in `anomaly-detector/exclude`.
+
+Times are the time the platform received the message. Local time, for quiet hours and the heating
+season, is `LOCAL_TIMEZONE` (default `Europe/Berlin`).
+
+| Variable                | Default                    | Meaning                          |
+|-------------------------|----------------------------|----------------------------------|
+| `STUCK_HOURS_ATTRIBUTE` | `maintenance/stuck-hours`  | key of the stuck limit           |
+| `MAX_PER_HOUR_ATTRIBUTE`| `maintenance/max-per-hour` | key of the over capacity limit   |
+| `QUIET_HOURS_ATTRIBUTE` | `maintenance/quiet-hours`  | key of the quiet hours window    |
+| `LOCAL_TIMEZONE`        | `Europe/Berlin`            | time zone of quiet hours, season |
+
+## maintenance/stuck-hours
+
+Hours, fractions allowed (`0.5`), after which an unchanged reading is reported although messages
+keep arriving.
+
+- **`0` switches the check off** for the device. A negative or unparsable value counts as absent.
+- **Default without the attribute:** gas only, 48 hours and only from October to April. Electricity,
+  heat, water and generation have no default, because idle periods of any length are normal there
+  and heat cannot be told from electricity in the handler. With the attribute the limit holds all
+  year.
+- **Once per standstill.** The description is `Meter reading has not changed since <time> UTC.`
+  A change of the reading ends the standstill, a later one is reported again. The first message
+  of a device only stores the reading.
+- A message without a value is ignored.
+
+## maintenance/max-per-hour
+
+The most the meter can count in one hour, in the unit read on it: kWh for the kWh detectors,
+cubic metres for gas and water, although those arrive in litres. Without the attribute, or with a
+value that is zero, negative or invalid, nothing is checked.
+
+- A reading is reported when it rose by more than the limit within one clock hour (UTC), once per
+  clock hour. Across a gap of more than an hour between two messages the average per hour over the
+  gap is compared with the limit, and the description names that average.
+- A falling reading is left to `jump_back`: it only restarts the hour.
+- The description is `Meter reading rose by <amount> <kWh|m³> within an hour, more than the meter
+  can measure (<limit> <kWh|m³>).`
+
+## maintenance/quiet-hours
+
+Local hours in which no value is expected, as `<from>-<to>` with integers from 0 to 23, for example
+`0-6` or `22-5` across midnight. The window runs from the start of hour `from` to the start of
+hour `to`. `from` equal to `to`, or anything unparsable, switches the check off, as does a missing
+attribute.
+
+- **Once per night.** A night across midnight belongs to the evening it began on, so a value at
+  02:00 in `22-5` counts for the previous date.
+- The description is `Value received at <HH:MM> within the quiet hours <from>–<to>.`, in local time.
+- A message without a value is ignored.
+
 ## anomaly-detector/silence-max-age
 
 Opts the device into the silence check, the only detector that runs without a message: a device

@@ -58,6 +58,20 @@ type Controller struct {
 	silence          *silenceWatch
 	meterSwaps       meterSwapLookup
 	meterSwapWindow  time.Duration
+	settings         handler.Settings
+}
+
+func handlerSettings(config configuration.Config) (handler.Settings, error) {
+	location, err := config.GetLocalLocation()
+	if err != nil {
+		return handler.Settings{}, err
+	}
+	return handler.Settings{
+		Location:      location,
+		StuckHoursKey: config.GetStuckHoursAttribute(),
+		MaxPerHourKey: config.GetMaxPerHourAttribute(),
+		QuietHoursKey: config.GetQuietHoursAttribute(),
+	}, nil
 }
 
 func StartController(ctx context.Context, wg *sync.WaitGroup, config configuration.Config, register *handler.Register) (controller *Controller, err error) {
@@ -115,6 +129,11 @@ func StartController(ctx context.Context, wg *sync.WaitGroup, config configurati
 	controller.meterSwapWindow, err = config.GetMeterSwapWindow()
 	if err != nil {
 		config.GetLogger().Error("invalid meter swap window", "error", err)
+		return controller, err
+	}
+	controller.settings, err = handlerSettings(config)
+	if err != nil {
+		config.GetLogger().Error("invalid local timezone", "error", err)
 		return controller, err
 	}
 	controller.meterSwaps = newMeterSwaps(config.DeviceRepositoryUrl, InternalAdminToken)
@@ -351,6 +370,7 @@ func (this *Controller) createRouterEntry(h handler.Entry, match []deviceselecti
 		anomalyStore:     this.anomalyStore,
 		meterSwaps:       this.meterSwaps,
 		meterSwapWindow:  this.meterSwapWindow,
+		settings:         this.settings,
 	}, nil
 }
 

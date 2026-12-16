@@ -45,6 +45,8 @@ type HandlerInfo struct {
 	anomalyStore     *anomalystore.Mongo
 	meterSwaps       meterSwapLookup
 	meterSwapWindow  time.Duration
+	// settings is what handlers read device attributes and local time by
+	settings handler.Settings
 	// now is time.Now when nil
 	now func() time.Time
 }
@@ -110,11 +112,28 @@ func (this *HandlerInfo) detect(deviceId string, serviceId string, value interfa
 		ServiceId:   serviceId,
 		Store:       &Store{ValKeyClient: this.valKeyClient},
 		Time:        timestamp,
+		Attributes:  this.deviceAttributes(deviceId),
+		Settings:    this.settings,
 	}, list)
 	if err != nil {
 		return false, "", errors.Join(fmt.Errorf("unable to handle"), err, model.ErrWillBeIgnored)
 	}
 	return anomaly, desc, nil
+}
+
+// deviceAttributes returns the attributes the matched device had when the register was loaded,
+// the last value winning for a repeated key.
+func (this *HandlerInfo) deviceAttributes(deviceId string) map[string]string {
+	result := map[string]string{}
+	for _, e := range this.match {
+		if e.Device != nil && e.Device.Id == deviceId {
+			for _, attr := range e.Device.Attributes {
+				result[attr.Key] = attr.Value
+			}
+			break
+		}
+	}
+	return result
 }
 
 func (this *HandlerInfo) takesNewerValuesOnly() bool {
