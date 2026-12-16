@@ -21,6 +21,8 @@ import (
 	"log/slog"
 	"os"
 	"time"
+	// The image carries no zone database, so local_timezone resolves from the binary.
+	_ "time/tzdata"
 
 	envldr "github.com/SENERGY-Platform/go-env-loader"
 	"github.com/SENERGY-Platform/go-service-base/config-hdl"
