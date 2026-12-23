@@ -53,11 +53,16 @@ func init() {
 }
 
 // BigJumpHandler reports a meter reading that rose by more than the meter can plausibly count
-// in the time since the previous reading. docs/big-jump-and-jump-back.md derives the test and
-// lists the alternatives that were rejected. A reading is reported if
+// in the time it had. docs/big-jump-and-jump-back.md derives the test and lists the alternatives
+// that were rejected. A reading is reported if
 //
 //	increment > powerLimit * elapsed + bigJumpAllowanceSteps * resolution
 //
+// elapsed is the time since the previous reading. Some readers repeat a value until the meter
+// answers again, and the increase then covers the whole pause: after a repeated value powerLimit
+// may count since the last change, up to bigJumpMaxWindow, but allows no more than
+// bigJumpPowerFactor times the bigJumpQuantile quantile of the largest increase per hour after a
+// repeated value.
 // resolution is the smallest increase seen so far, the step the meter rounds to; the allowance
 // covers the rounding of both readings. powerLimit is bigJumpPowerFactor times the
 // bigJumpQuantile quantile of the mean power ("power" stands for counting speed, of any unit)
@@ -87,6 +92,9 @@ const (
 	// a week, so that working days and weekend are both learned. A meter that closes a window
 	// every minute would otherwise count as learned after two hours of one load.
 	bigJumpMinLearning = 7 * 24 * time.Hour
+	// bigJumpMinSteps is how many hours with an increase after a repeated value must be known
+	// before they bound the next one, so that a few small ones do not make an ordinary one a big jump
+	bigJumpMinSteps = 20
 	// bigJumpMaxWindows bounds the stored windows of a meter whose windows close every few seconds
 	bigJumpMaxWindows = 5000
 	// bigJumpTolerance is the relative difference below which two readings count as equal,
@@ -103,6 +111,14 @@ type bigJumpState struct {
 	Resolution  float64 `json:"resolution"`  // 0 until the first increase
 	PowerLimit  float64 `json:"power_limit"` // per second, as of the last closed window
 	Windows     int     `json:"windows"`     // windows within the horizon, as of the last closed window
+	// ChangeTime is when the value last changed. 0 in a state written before this field existed.
+	ChangeTime float64 `json:"change_time"`
+	StepLimit  float64 `json:"step_limit"` // for an increase after a repeated value, as of the last learned one
+	Steps      int     `json:"steps"`      // hours StepLimit rests on
+	// StepHour and StepMax are the newest hour stored and its increase, so the stored hours are
+	// read only when they change
+	StepHour int64   `json:"step_hour"`
+	StepMax  float64 `json:"step_max"`
 	// Since is when learning started: the end of the first window, or of the first one after
 	// all others left the horizon. 0 in a state written before this field existed.
 	Since float64 `json:"since"`
@@ -112,6 +128,12 @@ type bigJumpState struct {
 type bigJumpWindow struct {
 	End   float64 `json:"end"`   // unix seconds
 	Power float64 `json:"power"` // mean increase per second
+}
+
+// bigJumpStep is stored for every hour with an increase after a repeated value
+type bigJumpStep struct {
+	Hour     int64   `json:"hour"`     // unix hours
+	Increase float64 `json:"increase"` // the largest of the hour
 }
 
 func (this BigJumpHandler) Handle(context Context, values []interface{}) (anomaly bool, description string, err error) {
@@ -131,7 +153,7 @@ func (this BigJumpHandler) Handle(context Context, values []interface{}) (anomal
 		return false, "", err
 	}
 	if !exists {
-		state = bigJumpState{PrevTime: now, PrevValue: value, WindowTime: now, WindowValue: value}
+		state = bigJumpState{PrevTime: now, PrevValue: value, WindowTime: now, WindowValue: value, ChangeTime: now}
 		return false, "", context.Store.Set(stateKey, state)
 	}
 
@@ -146,9 +168,18 @@ func (this BigJumpHandler) Handle(context Context, values []interface{}) (anomal
 		state.Resolution = increment
 	}
 
+	repeated := state.ChangeTime > 0 && state.PrevTime > state.ChangeTime
 	limit := 0.0
 	if state.Windows >= bigJumpMinWindows && state.Since > 0 && now-state.Since >= bigJumpMinLearning.Seconds() {
-		limit = state.PowerLimit*elapsed + bigJumpAllowanceSteps*state.Resolution
+		limit = state.PowerLimit * elapsed
+		if repeated {
+			sinceChange := state.PowerLimit * math.Min(now-state.ChangeTime, bigJumpMaxWindow.Seconds())
+			if state.Steps >= bigJumpMinSteps {
+				sinceChange = math.Min(sinceChange, state.StepLimit)
+			}
+			limit = math.Max(limit, sinceChange)
+		}
+		limit += bigJumpAllowanceSteps * state.Resolution
 		anomaly = increment > limit+tolerance
 	}
 	usedPowerLimit, usedWindows := state.PowerLimit, state.Windows
@@ -167,6 +198,16 @@ func (this BigJumpHandler) Handle(context Context, values []interface{}) (anomal
 			state.Since = oldest
 		}
 		state.WindowTime, state.WindowValue = now, value
+	}
+	if hour := int64(now / 3600); repeated && increment > 0 && (hour != state.StepHour || increment > state.StepMax) {
+		state.StepLimit, state.Steps, err = learnStep(context, hour, increment)
+		if err != nil {
+			return false, "", err
+		}
+		state.StepHour, state.StepMax = hour, increment
+	}
+	if increment != 0 || state.ChangeTime == 0 {
+		state.ChangeTime = now
 	}
 	state.PrevTime, state.PrevValue = now, value
 	err = context.Store.Set(stateKey, state)
@@ -215,9 +256,41 @@ func learnWindow(context Context, end float64, power float64) (powerLimit float6
 	for i, window := range known {
 		powers[i] = window.Power
 	}
-	slices.Sort(powers)
-	quantile := powers[min(len(powers)-1, int(bigJumpQuantile*float64(len(powers))))]
-	return bigJumpPowerFactor * quantile, len(known), known[0].End, nil
+	return upperLimit(powers), len(known), known[0].End, nil
+}
+
+// learnStep stores the largest increase after a repeated value of an hour, forgets the hours
+// outside the horizon, and returns the limit for the next one and the number of hours it rests on
+func learnStep(context Context, hour int64, increase float64) (stepLimit float64, steps int, err error) {
+	key := context.PrepareKey(context.HandlerName, "steps")
+	known := []bigJumpStep{}
+	_, err = context.Store.Get(key, &known)
+	if err != nil {
+		return 0, 0, err
+	}
+	horizonStart := hour - int64(bigJumpHorizon.Hours())
+	known = slices.DeleteFunc(known, func(step bigJumpStep) bool {
+		if step.Hour == hour {
+			increase = math.Max(increase, step.Increase)
+		}
+		return step.Hour == hour || step.Hour < horizonStart
+	})
+	known = append(known, bigJumpStep{Hour: hour, Increase: increase})
+	err = context.Store.Set(key, known)
+	if err != nil {
+		return 0, 0, err
+	}
+	increases := make([]float64, len(known))
+	for i, step := range known {
+		increases[i] = step.Increase
+	}
+	return upperLimit(increases), len(known), nil
+}
+
+// upperLimit is bigJumpPowerFactor times the bigJumpQuantile quantile of values, which it sorts
+func upperLimit(values []float64) float64 {
+	slices.Sort(values)
+	return bigJumpPowerFactor * values[min(len(values)-1, int(bigJumpQuantile*float64(len(values))))]
 }
 
 // ExplainedByMeterSwap is true: a new meter that counts from a higher level, or a changed

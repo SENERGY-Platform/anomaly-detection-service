@@ -37,6 +37,7 @@ Per device and service:
 | `t_i` | time the platform received message `i` |
 | `d_i = Z_i − Z_{i−1}` | increment since the previous message |
 | `Δt_i = t_i − t_{i−1}` | time since the previous message |
+| `T_i` | time the platform first received the value `Z_{i−1}`, so the time of the last change |
 | `q` | resolution: the step the meter rounds to, for example 0.001 kWh |
 
 A meter that rounds down reports `Z_i = q·⌊E(t_i)/q⌋` for its true total `E`. So `d_i` differs
@@ -52,10 +53,25 @@ After the learning phase, a message is reported as a big jump if
 d_i > P_max · Δt_i + 2·q̂
 ```
 
+or, if the previous message repeated a value,
+
+```
+d_i > max(P_max · Δt_i, min(P_max · min(t_i − T_i, 30 min), S_max)) + 2·q̂
+```
+
 - `q̂` estimates `q`: the smallest increment above zero seen so far.
 - `P_max` is a high but still plausible counting speed of this meter, "power" for short, in the
   meter's unit per second: `P_max = 1.5 · Q99`, where `Q99` is the 99 % quantile of the window
   powers `R_k` of the last 7 days.
+- `S_max` is `1.5 · Q99` of the largest increment after a repeated value in each hour of the last
+  7 days. It is left out until 20 such hours are known.
+
+Some readers send more often than they get a new value from the meter and repeat the last one in
+between, for example every minute with a new value every 5 minutes, or every 5 minutes with one
+every 2 hours. The increment then covers the time since the last change, not only `Δt_i`. That time
+counts up to 30 minutes, the length of the longest window `P_max` is learned from. `S_max` keeps
+the test sharp for a meter that stands still because nothing is consumed: it allows what this
+meter usually adds after a repeated value, not what its highest power could add.
 
 If the true power stays below `P_max` between two messages, then `d_i < P_max · Δt_i + q`. An
 increment above this bound cannot come from consumption. The second step of the allowance is a
@@ -91,12 +107,13 @@ calibrated on real data.
 | Constant | Value | Meaning |
 |---|---|---|
 | `bigJumpWindowSteps` | 10 | a window closes after this many steps, which bounds its rounding error to about 1/10 |
-| `bigJumpMaxWindow` | 30 min | a window also closes after this time, for meters that count slowly |
+| `bigJumpMaxWindow` | 30 min | a window also closes after this time, for meters that count slowly. Also the longest time a repeated value counts |
 | `bigJumpHorizon` | 7 days | older windows are forgotten |
 | `bigJumpQuantile` | 0.99 | quantile of the window powers |
 | `bigJumpPowerFactor` | 1.5 | `P_max` is this factor times the quantile |
 | `bigJumpAllowanceSteps` | 2 | rounding allowance in steps |
 | `bigJumpMinWindows` | 100 | learning phase, in windows within the horizon |
+| `bigJumpMinSteps` | 20 | hours with an increment after a repeated value before `S_max` applies |
 | `bigJumpMinLearning` | 7 days | learning phase, in time since learning started, so that working days and weekend are both seen |
 | `bigJumpMaxWindows` | 5000 | most windows stored per meter |
 | `bigJumpTolerance` | 1e-9 | relative difference below which two readings count as equal, so float noise does not shrink `q̂` |
@@ -105,11 +122,13 @@ calibrated on real data.
 
 Per handler, device and service, the handler store keeps
 `handlerstore_<handler>_<device>_<service>_state`, read and written for every message, and
-`…_windows`, read and written when a window closes. The handler name is part of the key because
+`…_windows`, read and written when a window closes, and `…_steps`, the increments behind `S_max`,
+read and written at most when an hour has a new largest one. The handler name is part of the key because
 the consumption and the feed-in handler read different registers of the same service. If the
 state is lost, the meter goes through the learning phase again. A state without the start of
 learning (`since`), written before that field existed, takes it from the oldest window still
-stored. Keys starting with `handlerstore_big_jump_<device>` were shared by all big_jump handlers and are no longer read,
+stored. A state without the time of the last change (`change_time`) is tested with `Δt_i` alone for
+one message. Keys starting with `handlerstore_big_jump_<device>` were shared by all big_jump handlers and are no longer read,
 nor are `…_mean`, `…_stddev` and `…_num_datepoints` of the earlier test.
 
 ### Known limits
@@ -121,6 +140,12 @@ nor are `…_mean`, `…_stddev` and `…_num_datepoints` of the earlier test.
 - **Short peaks.** At low load a window spans 15 minutes or more, so a short high load, such as
   a kettle on an otherwise quiet plug, can exceed `P_max`. Without further information, for
   example the reported momentary power, this cannot be told apart from a meter error.
+- **A jump after a standstill.** After a repeated value a larger increment is allowed than between
+  two changing messages, so a small jump right after a standstill is not seen. On a feed-in
+  register with `P_max` at 160 kWh/h the smallest visible jump rose from about 2 to 15 kWh (median
+  over two days), on heat meters read every 2 hours to two to four times the earlier one.
+  On a simulated plug switching between 5 and 2000 W, 12 instead of 24 of 25 jumps of +0.05 kWh
+  were found, and still all of +0.5 kWh.
 - **Late or bundled delivery.** When messages are held back and arrive together, `Δt_i` is
   shorter than the time the meter counted. A receive time off by `V` seconds hides up to
   `P_max · V`, and at the moment of the message that cannot be told apart from a jump of that
