@@ -328,3 +328,104 @@ func TestBigJumpHandler_StateWithoutStartOfLearningKeepsWhatItLearned(t *testing
 		t.Errorf("50 Wh in 60 s not reported as big jump")
 	}
 }
+
+// repeatedReadings simulates a reader that sends every interval but gets a new value from the
+// meter only every refresh, and repeats the last one in between. The meter counts perHour kWh an
+// hour in steps of step.
+func repeatedReadings(from reading, duration time.Duration, interval time.Duration, refresh time.Duration, step float64, perHour func(at time.Time) float64) (result []reading) {
+	energy, value := from.value, from.value
+	refreshed := from.at
+	for at := from.at.Add(interval); !at.After(from.at.Add(duration)); at = at.Add(interval) {
+		energy += perHour(at) * interval.Hours()
+		if at.Sub(refreshed) >= refresh {
+			value = math.Floor(energy/step) * step
+			refreshed = at
+		}
+		result = append(result, reading{at: at, value: value})
+	}
+	return result
+}
+
+// Observed on an electricity meter and on heat meters: the reader repeats a value until the meter
+// answers again, so the consumption of the whole pause arrives in one step.
+func TestBigJumpHandler_StepAfterRepeatedReadingsIsNoBigJump(t *testing.T) {
+	workingHours := func(low float64, high float64) func(at time.Time) float64 {
+		return func(at time.Time) float64 {
+			if at.Hour() >= 6 && at.Hour() < 16 {
+				return high
+			}
+			return low
+		}
+	}
+	tests := []struct {
+		name     string
+		interval time.Duration
+		refresh  time.Duration
+		step     float64
+		perHour  func(at time.Time) float64
+	}{
+		{name: "sent every minute, read every 5 minutes", interval: time.Minute, refresh: 5 * time.Minute, step: 1.2, perHour: workingHours(60, 200)},
+		{name: "sent every 5 minutes, read every 2 hours", interval: 5 * time.Minute, refresh: 2 * time.Hour, step: 1, perHour: workingHours(5, 70)},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			start := reading{at: testStart, value: 1200}
+			readings := repeatedReadings(start, 10*24*time.Hour, test.interval, test.refresh, test.step, test.perHour)
+			if alarms := feed(t, &jsonStore{}, start, readings...); len(alarms) > 0 {
+				t.Errorf("%v false alarms, the first at %v", len(alarms), alarms[0])
+			}
+		})
+	}
+}
+
+// The time a value has been repeated counts only up to bigJumpMaxWindow, otherwise a meter that
+// stood still for a night could jump by a night's worth of its highest power unnoticed.
+func TestBigJumpHandler_ReportsBigJumpAfterALongStandstill(t *testing.T) {
+	store, last := learnedPlug(t, 40, 40, 95)
+	standstill := repeatedReadings(last, 10*time.Hour, time.Minute, 24*time.Hour, 0.001, func(time.Time) float64 { return 0 })
+	if alarms := feed(t, store, last, standstill...); len(alarms) > 0 {
+		t.Fatalf("reported %v during the standstill", alarms[0])
+	}
+	last = standstill[len(standstill)-1]
+	if alarms := feed(t, store, last, after(last, time.Minute, 0.5)); len(alarms) != 1 {
+		t.Errorf("500 Wh after a standstill of 10 hours not reported as big jump")
+	}
+}
+
+// A state written before the time of the last change was stored must not count the time since 1970
+// as a standstill, which would hide a jump right after a rollout.
+func TestBigJumpHandler_StateWithoutLastChangeStillReportsABigJump(t *testing.T) {
+	store, last := learnedPlug(t, 40, 40, 95)
+	key := Context{DeviceId: "test-device", ServiceId: "test-service"}.PrepareKey("", "state")
+	state := map[string]interface{}{}
+	if exists, err := store.Get(key, &state); err != nil || !exists {
+		t.Fatalf("no state under %v: %v", key, err)
+	}
+	delete(state, "change_time")
+	if err := store.Set(key, state); err != nil {
+		t.Fatal(err)
+	}
+	if alarms := feed(t, store, last, after(last, 60*time.Second, 0.05)); len(alarms) != 1 {
+		t.Errorf("50 Wh in 60 s not reported as big jump")
+	}
+}
+
+// The usual increase after a repeated value bounds the next one, so a jump far below the highest
+// power times the pause is still seen: here 60 kWh against 1.5 * 200 kWh/h * 30 min.
+func TestBigJumpHandler_ReportsStepAboveTheUsualOneAfterRepeatedReadings(t *testing.T) {
+	store := &jsonStore{}
+	start := reading{at: testStart, value: 1200}
+	readings := repeatedReadings(start, 10*24*time.Hour, time.Minute, 5*time.Minute, 1.2, func(at time.Time) float64 {
+		if at.Hour() >= 6 && at.Hour() < 16 {
+			return 200
+		}
+		return 0
+	})
+	if alarms := feed(t, store, start, readings...); len(alarms) > 0 {
+		t.Fatalf("%v false alarms, the first at %v", len(alarms), alarms[0])
+	}
+	last := readings[len(readings)-1]
+	if alarms := feed(t, store, last, reading{at: last.at.Add(time.Minute), value: last.value + 60}); len(alarms) != 1 {
+		t.Errorf("60 kWh after a standstill not reported as big jump")
+	}
+}
